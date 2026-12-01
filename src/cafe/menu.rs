@@ -139,6 +139,7 @@ fn set_state_slot(device: &mut device::Device, slot: u8) {
 /// Applies the saved volume to a running game.
 pub fn apply_settings(device: &mut device::Device, settings: &GuiSettings) {
     device.ui.audio.gain = f32::from(settings.volume) / 100.0;
+    crate::cafe::audio::set_volume(device.ui.audio.gain);
 }
 
 /// Shows the pause menu over `frame` and blocks until the player resumes, resets or quits.

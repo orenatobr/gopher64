@@ -7,7 +7,9 @@ pub fn init(device: &mut device::Device) {
     init_game_audio(device);
 }
 
-pub fn update_freq(_device: &mut device::Device) {}
+pub fn update_freq(device: &mut device::Device) {
+    cafe::audio::set_rate(device.ai.freq);
+}
 
 pub fn reset_game_audio(device: &mut device::Device) {
     device.ui.audio.frequency_ratio = 1.0;
@@ -15,20 +17,26 @@ pub fn reset_game_audio(device: &mut device::Device) {
 
 pub fn init_game_audio(device: &mut device::Device) {
     device.ui.audio.frequency_ratio = 1.0;
+    cafe::audio::start(device.ai.freq);
+    cafe::audio::set_volume(device.ui.audio.gain);
 }
 
 pub fn close(ui: &mut ui::Ui) {
     close_game_audio(ui);
 }
 
-pub fn close_game_audio(_ui: &mut ui::Ui) {}
+pub fn close_game_audio(_ui: &mut ui::Ui) {
+    cafe::audio::stop();
+}
 
 pub fn lower_audio_volume(ui: &mut ui::Ui) {
     ui.audio.gain = (ui.audio.gain - 0.05).max(0.0);
+    cafe::audio::set_volume(ui.audio.gain);
 }
 
 pub fn raise_audio_volume(ui: &mut ui::Ui) {
     ui.audio.gain = (ui.audio.gain + 0.05).min(2.0);
+    cafe::audio::set_volume(ui.audio.gain);
 }
 
 pub fn play_audio(device: &mut device::Device, dram_addr: usize, length: u64) {
