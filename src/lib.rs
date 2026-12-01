@@ -19,6 +19,8 @@ mod retroachievements;
 #[path = "cafe/retroachievements.rs"]
 mod retroachievements;
 mod savestates;
+#[cfg(any(target_os = "cafe", test))]
+mod gui;
 #[cfg(any(target_os = "cafe", feature = "softrdp", test))]
 mod softrdp;
 #[cfg(not(target_os = "cafe"))]

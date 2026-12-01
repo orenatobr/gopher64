@@ -3,5 +3,6 @@
 pub mod app;
 pub mod audio;
 pub mod display;
+pub mod menu;
 pub mod platform;
 pub mod random;

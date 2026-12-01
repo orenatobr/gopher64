@@ -1,4 +1,6 @@
 fn main() {
+    // The Wii U port uses `target_os = "cafe"`, which stable rustc does not know about yet.
+    println!("cargo::rustc-check-cfg=cfg(target_os, values(\"cafe\"))");
     println!("cargo::rerun-if-changed=parallel-rdp");
     println!("cargo::rerun-if-changed=retroachievements");
     println!("cargo::rerun-if-changed=src/compat");

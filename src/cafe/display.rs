@@ -3,6 +3,7 @@
 //! `OSScreen` hands out plain linear 32-bit framebuffers, so no GPU command stream or shader is
 //! needed: the software RDP renders on the CPU and the result is copied here.
 
+use crate::gui::{canvas::Canvas, settings::Scaling};
 use crate::softrdp::Frame;
 use cafe_sys::coreinit::{
     cache,
@@ -19,6 +20,11 @@ pub type Color = u32;
 pub const BLACK: Color = 0x0000_00FF;
 
 pub fn init() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(init_once);
+}
+
+fn init_once() {
     // SAFETY: one-time OSScreen set up; the buffers live for the rest of the process.
     unsafe {
         screen::init();
@@ -56,25 +62,50 @@ pub fn flip(which: Screen) {
     unsafe { screen::flip_buffers(which) };
 }
 
-/// Draws `frame` centred on the TV, scaled by the largest integer that fits.
-pub fn present_tv(frame: &Frame) {
+pub const DRC_WIDTH: usize = 854;
+pub const DRC_HEIGHT: usize = 480;
+
+/// Pushes a finished menu canvas (1280x720) to both screens: 1:1 on the TV, scaled to 2/3 on the
+/// GamePad.
+pub fn present_canvas(canvas: &Canvas) {
+    clear(Screen::Tv, BLACK);
+    for y in 0..canvas.height.min(TV_HEIGHT) {
+        let row = y * canvas.width;
+        for x in 0..canvas.width.min(TV_WIDTH) {
+            put_pixel(Screen::Tv, x as u32, y as u32, canvas.pixels[row + x]);
+        }
+    }
+    flip(Screen::Tv);
+
+    clear(Screen::Drc, BLACK);
+    for y in 0..DRC_HEIGHT {
+        let row = (y * 3 / 2) * canvas.width;
+        for x in 0..DRC_WIDTH {
+            put_pixel(Screen::Drc, x as u32, y as u32, canvas.pixels[row + x * 3 / 2]);
+        }
+    }
+    flip(Screen::Drc);
+}
+
+/// Draws `frame` on the TV with the chosen scaling, then flips.
+pub fn present_game(frame: &Frame, scaling: Scaling, overlay: Option<&Canvas>) {
     if frame.width == 0 || frame.height == 0 {
         return;
     }
-    let scale = (TV_WIDTH / frame.width as usize)
-        .min(TV_HEIGHT / frame.height as usize)
-        .max(1);
-    let out_w = frame.width as usize * scale;
-    let out_h = frame.height as usize * scale;
-    let x0 = (TV_WIDTH.saturating_sub(out_w)) / 2;
-    let y0 = (TV_HEIGHT.saturating_sub(out_h)) / 2;
-
+    let (x0, y0, out_w, out_h) = scaling.fit_rect(frame.width as usize, frame.height as usize, TV_WIDTH, TV_HEIGHT);
     clear(Screen::Tv, BLACK);
     for y in 0..out_h {
-        let src_row = (y / scale) * frame.width as usize;
+        let src_row = (y * frame.height as usize / out_h) * frame.width as usize;
         for x in 0..out_w {
-            let color = frame.pixels[src_row + x / scale];
+            let color = frame.pixels[src_row + x * frame.width as usize / out_w];
             put_pixel(Screen::Tv, (x0 + x) as u32, (y0 + y) as u32, color);
+        }
+    }
+    if let Some(overlay) = overlay {
+        for y in 0..overlay.height {
+            for x in 0..overlay.width {
+                put_pixel(Screen::Tv, (24 + x) as u32, (20 + y) as u32, overlay.pixels[y * overlay.width + x]);
+            }
         }
     }
     flip(Screen::Tv);

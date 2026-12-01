@@ -48,6 +48,7 @@ rustls = { version = "0.23", default-features = false }
 [target.'cfg(target_os = "cafe")'.dependencies]
 getrandom = "0.4"
 cafe-sys = "0.3"
+fontdue = { version = "0.9", default-features = false }
 # Pure Rust codecs only: there is no C toolchain for the target (no zstd, bzip2, aes).
 zip = { version = "9.0", default-features = false, features = ["deflate"] }
 sevenz-rust2 = { version = "0.27", default-features = false }
@@ -71,6 +72,9 @@ webpki-roots = "1.0"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
 objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSAppleEventManager", "NSAppleEventDescriptor", "NSURL", "NSNotification", "NSString", "objc2-core-services"] }
+
+[dev-dependencies]
+fontdue = { version = "0.9", default-features = false }
 
 [build-dependencies]
 winresource = "0.1"

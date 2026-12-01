@@ -1,17 +1,14 @@
-//! Wii U entry point: platform start up, ROM selection, and the game launch the desktop `run`
-//! performs.
+//! Wii U entry point: platform start up, the launcher loop, and the game launch the desktop
+//! `run` performs.
 
-use crate::{cafe::platform, device, retroachievements, ui, ui::SD_ROOT};
+use crate::{cafe::display, cafe::menu, cafe::platform, device, gui::Action, retroachievements, ui, ui::SD_ROOT};
 use std::path::{Path, PathBuf};
 
-const ROM_EXTENSIONS: [&str; 8] = ["n64", "v64", "z64", "bin", "N64", "V64", "Z64", "BIN"];
+const FRAME: std::time::Duration = std::time::Duration::from_millis(16);
 
 pub fn main() {
-    println!("[DEBUG-g64] main start");
     platform::init();
-    println!("[DEBUG-g64] platform ready");
     let (close_tx, handle) = crate::create_runtime();
-    println!("[DEBUG-g64] runtime ready");
     let _guard = handle.enter();
 
     if let Err(e) = run() {
@@ -21,37 +18,23 @@ pub fn main() {
     let _ = close_tx.send(());
 }
 
-fn is_rom(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| ROM_EXTENSIONS.contains(&e))
-}
-
-/// ROM named by `autoboot.txt` (first line), or the first ROM in `roms/`.
-fn find_rom() -> Option<PathBuf> {
+/// ROM named by `autoboot.txt` (first line). Used to start a game without the menu.
+fn autoboot_rom() -> Option<PathBuf> {
     let root = Path::new(SD_ROOT);
-    if let Ok(text) = std::fs::read_to_string(root.join("autoboot.txt"))
-        && let Some(line) = text.lines().next().map(str::trim)
-        && !line.is_empty()
-    {
-        let path = Path::new(line);
-        return Some(if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            root.join("roms").join(path)
-        });
+    let text = std::fs::read_to_string(root.join("autoboot.txt")).ok()?;
+    let line = text.lines().next()?.trim();
+    if line.is_empty() {
+        return None;
     }
-    let mut roms: Vec<PathBuf> = std::fs::read_dir(root.join("roms"))
-        .ok()?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| is_rom(p))
-        .collect();
-    roms.sort();
-    roms.into_iter().next()
+    let path = Path::new(line);
+    Some(if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join("roms").join(path)
+    })
 }
 
 fn run() -> std::io::Result<()> {
-    println!("[DEBUG-g64] run start");
     let dirs = ui::get_dirs();
     std::fs::create_dir_all(&dirs.config_dir)?;
     std::fs::create_dir_all(&dirs.cache_dir)?;
@@ -59,14 +42,51 @@ fn run() -> std::io::Result<()> {
     std::fs::create_dir_all(dirs.data_dir.join("states"))?;
     std::fs::create_dir_all(Path::new(SD_ROOT).join("roms"))?;
 
-    let Some(file_path) = find_rom() else {
-        return Err(std::io::Error::other(format!(
-            "no ROM found: put one in {SD_ROOT}/roms"
-        )));
-    };
-    println!("[DEBUG-g64] dirs ok");
+    display::init();
+    *menu::MENU.lock().unwrap() = Some(menu::Menu::new(Path::new(SD_ROOT)));
+
+    if let Some(rom) = autoboot_rom() {
+        play(&rom)?;
+        if !platform::running() || !menu::take_quit_to_menu() {
+            return Ok(());
+        }
+    }
+
+    while platform::running() {
+        let action = menu::with(|m| {
+            let (navs, _) = m.poll();
+            let mut result = Action::None;
+            for nav in navs {
+                let action = m.gui.handle(nav);
+                if action != Action::None {
+                    result = action;
+                    break;
+                }
+            }
+            m.present();
+            result
+        });
+        match action {
+            Action::Launch(path) => {
+                if let Err(e) = play(&path) {
+                    println!("gopher64: {e}");
+                    menu::with(|m| m.gui.toast("Could not start the game"));
+                }
+                menu::take_quit_to_menu();
+                menu::with(|m| m.gui.open_main());
+            }
+            Action::Exit => break,
+            _ => {}
+        }
+        std::thread::sleep(FRAME);
+    }
+    Ok(())
+}
+
+/// Runs one game until it stops (reset to menu, exit, or the system asks the app to close).
+fn play(file_path: &Path) -> std::io::Result<()> {
     println!("gopher64: loading {}", file_path.display());
-    let Some(rom_contents) = device::get_rom_contents(&file_path) else {
+    let Some(rom_contents) = device::get_rom_contents(&file_path.to_path_buf()) else {
         return Err(std::io::Error::other(format!(
             "could not read ROM file: {}",
             file_path.display()
@@ -79,19 +99,16 @@ fn run() -> std::io::Result<()> {
         .cloned()
         .unwrap_or_default();
 
-    println!("[DEBUG-g64] rom read: {} bytes", rom_contents.len());
+    let settings = menu::settings();
     let mut device = device::Device::new(true);
-    println!("[DEBUG-g64] device created");
     device.ui.video.fullscreen = true;
 
-    let overclock = device.ui.config.emulation.overclock;
-    let disable_expansion_pak = device.ui.config.emulation.disable_expansion_pak;
     device::run_game(
         &mut device,
         &rom_contents,
         ui::GameSettings {
-            overclock,
-            disable_expansion_pak,
+            overclock: settings.overclock,
+            disable_expansion_pak: !settings.expansion_pak,
             cheats,
             load_savestate_slot: None,
             rng_seed: None,

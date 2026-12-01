@@ -4,7 +4,8 @@
 //! down; ignoring it gets the app killed instead of closed cleanly. `VPAD` reads the GamePad.
 
 use cafe_sys::{coreinit, proc_ui, vpad};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -50,26 +51,48 @@ pub fn request_exit() {
 #[derive(Clone, Copy, Default)]
 pub struct Pad {
     pub hold: u32,
-    pub trigger: u32,
     pub left: (f32, f32),
     pub right: (f32, f32),
 }
 
+const MAX_SAMPLES: usize = 16;
+
+/// Presses seen since the last [`take_pressed`], so a quick tap between two reads is not lost.
+static PRESSED: AtomicU32 = AtomicU32::new(0);
+static LATEST: Mutex<Pad> = Mutex::new(Pad {
+    hold: 0,
+    left: (0.0, 0.0),
+    right: (0.0, 0.0),
+});
+
+/// Reads the GamePad and returns the newest state.
 pub fn read_pad() -> Pad {
-    let mut status = core::mem::MaybeUninit::<vpad::Status>::zeroed();
+    let mut samples = [const { core::mem::MaybeUninit::<vpad::Status>::zeroed() }; MAX_SAMPLES];
     let mut error = vpad::Error::SUCCESS;
-    // SAFETY: `status` is a zeroed, writable `Status`; one sample is requested.
-    let read =
-        unsafe { vpad::read(vpad::Channel::C0, status.as_mut_ptr(), 1, &mut error) };
-    if read < 1 || error != vpad::Error::SUCCESS {
-        return Pad::default();
+    // SAFETY: `samples` holds MAX_SAMPLES zeroed, writable `Status` values.
+    let count = unsafe {
+        vpad::read(vpad::Channel::C0, samples[0].as_mut_ptr(), MAX_SAMPLES as u32, &mut error)
+    };
+    let mut latest = LATEST.lock().unwrap();
+    if count >= 1 && error == vpad::Error::SUCCESS {
+        let mut pressed = 0;
+        for sample in &samples[..count as usize] {
+            // SAFETY: VPADRead filled the first `count` samples.
+            pressed |= unsafe { sample.assume_init_ref() }.trigger.0;
+        }
+        PRESSED.fetch_or(pressed, Ordering::Relaxed);
+        // SAFETY: as above; sample 0 is the newest.
+        let newest = unsafe { samples[0].assume_init_ref() };
+        *latest = Pad {
+            hold: newest.hold.0,
+            left: (newest.left_stick.x, newest.left_stick.y),
+            right: (newest.right_stick.x, newest.right_stick.y),
+        };
     }
-    // SAFETY: VPADRead filled the sample (it returned one).
-    let status = unsafe { status.assume_init() };
-    Pad {
-        hold: status.hold.0,
-        trigger: status.trigger.0,
-        left: (status.left_stick.x, status.left_stick.y),
-        right: (status.right_stick.x, status.right_stick.y),
-    }
+    *latest
+}
+
+/// Buttons pressed since the previous call (an edge, not a level).
+pub fn take_pressed() -> u32 {
+    PRESSED.swap(0, Ordering::Relaxed)
 }

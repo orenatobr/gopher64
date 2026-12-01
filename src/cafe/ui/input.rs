@@ -78,6 +78,7 @@ pub fn get(ui: &mut ui::Ui, channel: usize) -> InputData {
     ui.input.controllers[channel].last_key_state = keys;
     InputData {
         data: keys,
-        pak_change_pressed: pad.trigger & Button::MINUS.0 != 0,
+        // MINUS opens the pause menu, so the memory pak swap uses the right stick button
+        pak_change_pressed: pad.hold & Button::STICK_R.0 != 0,
     }
 }
