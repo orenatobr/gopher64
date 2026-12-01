@@ -5,6 +5,8 @@ include!(concat!(env!("OUT_DIR"), "/simd_bindings.rs"));
 use crate::{device, savestates};
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+use crate::device::scalar_simd::*;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct BranchState {

@@ -8,6 +8,8 @@ use crate::device;
 use crate::device::rsp_su_instructions::{get_vpr16, modify_vpr16};
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+use crate::device::scalar_simd::*;
 
 fn vt(opcode: u32) -> u32 {
     (opcode >> 16) & 0x1F

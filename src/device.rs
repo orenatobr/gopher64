@@ -9,6 +9,19 @@ pub struct __m128i(std::arch::aarch64::int64x2_t);
 include!(concat!(env!("OUT_DIR"), "/simd_bindings.rs"));
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub mod scalar_simd {
+    include!("compat/scalar.rs");
+}
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+use scalar_simd::*;
+// Compiled on every host under `cargo test`, so the scalar fallback is checked without a PowerPC box.
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod scalar_simd_tests {
+    include!("compat/scalar.rs");
+    include!("compat/scalar_tests.rs");
+}
 
 const N64_EXTENSIONS_UNCOMPRESSED: [&str; 8] =
     ["n64", "v64", "z64", "bin", "N64", "V64", "Z64", "BIN"];
