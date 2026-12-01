@@ -114,7 +114,8 @@ fn play(file_path: &Path) -> std::io::Result<()> {
             disable_expansion_pak: !settings.expansion_pak,
             cheats,
             load_savestate_slot: None,
-            rng_seed: None,
+            // a fixed seed makes runs comparable with the desktop build (state-hash feature)
+            rng_seed: cfg!(feature = "state-hash").then_some(0x5EED),
         },
         retroachievements::RAConfig::default(),
         None,

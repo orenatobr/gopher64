@@ -8,6 +8,8 @@ rust-version = "1.100.1"
 default = ["gui"]
 # Software RDP used by the Wii U port. Also selectable on the host to develop and test it.
 softrdp = []
+# Prints a hash of the CPU state every 10 frames, to compare builds on different hosts.
+state-hash = []
 gui = ["dep:rfd", "dep:slint", "dep:open", "dep:slint-build", "dep:objc2", "dep:objc2-foundation", "dep:semver", "dep:obfstr", "dep:quick-xml", "dep:tokio-tungstenite"]
 
 [lib]

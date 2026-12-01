@@ -56,6 +56,8 @@ pub mod rsp_interface;
 pub mod rsp_su_instructions;
 pub mod rsp_vu_instructions;
 pub mod si;
+#[cfg(feature = "state-hash")]
+pub mod state_hash;
 pub mod tlb;
 pub mod unmapped;
 pub mod vi;
