@@ -255,7 +255,11 @@ impl Gui {
         }
         let slot = self.settings.state_slot;
         if self.pause_index == 4 && matches!(nav, Nav::Left | Nav::Right) {
-            self.settings.state_slot = if nav == Nav::Right { (slot + 1) % 10 } else { (slot + 9) % 10 };
+            self.settings.state_slot = if nav == Nav::Right {
+                (slot + 1) % 10
+            } else {
+                (slot + 9) % 10
+            };
             return self.save_settings();
         }
         if nav != Nav::Accept {
@@ -285,15 +289,102 @@ impl Gui {
         canvas.clear(0x000000FF);
         canvas.fill_round_rect(0, 0, w, 40, 10, with_alpha(PANEL, 235));
         canvas.stroke_round_rect(0, 0, w, 40, 10, 2, BORDER);
-        canvas.text(&mut self.fonts, Face::SemiBold, SIZE_SMALL, 14, 7, PRIMARY, text);
+        canvas.text(
+            &mut self.fonts,
+            Face::SemiBold,
+            SIZE_SMALL,
+            14,
+            7,
+            PRIMARY,
+            text,
+        );
         canvas
+    }
+
+    /// The app icon (square) or a splash screen of any size, drawn with the launcher's colors.
+    pub fn splash(&mut self, w: usize, h: usize) -> Canvas {
+        let mut c = Canvas::new(w, h);
+        c.gradient_v(0, h as i32, BG_TOP, BG_BOTTOM);
+        let k = h as f32 / 720.0;
+        let px = |v: f32| ((v * k).round() as i32).max(1);
+        let cx = w as i32 / 2;
+        let title = px(132.0) as u16;
+        let sub = px(36.0) as u16;
+        let width_a = Canvas::text_width(&mut self.fonts, Face::SemiBold, title, "GOPHER");
+        let width_b = Canvas::text_width(&mut self.fonts, Face::SemiBold, title, "64");
+        let x = cx - (width_a + width_b + px(8.0)) / 2;
+        let y = h as i32 / 2 - px(120.0);
+        c.text(&mut self.fonts, Face::SemiBold, title, x, y, TEXT, "GOPHER");
+        c.text(
+            &mut self.fonts,
+            Face::SemiBold,
+            title,
+            x + width_a + px(8.0),
+            y,
+            PRIMARY,
+            "64",
+        );
+        let tagline = "Nintendo 64 emulator for Wii U";
+        let tw = Canvas::text_width(&mut self.fonts, Face::Regular, sub, tagline);
+        c.text(
+            &mut self.fonts,
+            Face::Regular,
+            sub,
+            cx - tw / 2,
+            y + px(170.0),
+            TEXT_DIM,
+            tagline,
+        );
+        let size = px(26.0);
+        let gap = px(14.0);
+        let total = 4 * size + 3 * gap;
+        for (i, color) in [N64_RED, N64_BLUE, PRIMARY, N64_YELLOW]
+            .into_iter()
+            .enumerate()
+        {
+            c.fill_round_rect(
+                cx - total / 2 + i as i32 * (size + gap),
+                y + px(250.0),
+                size,
+                size,
+                px(6.0),
+                color,
+            );
+        }
+        c
+    }
+
+    /// The 128x128 home menu icon.
+    pub fn icon(&mut self) -> Canvas {
+        let mut c = Canvas::new(128, 128);
+        c.clear(0x000000FF);
+        c.fill_round_rect(0, 0, 128, 128, 26, BG_BOTTOM);
+        c.fill_round_rect(0, 0, 128, 128, 26, with_alpha(PRIMARY, 40));
+        c.stroke_round_rect(0, 0, 128, 128, 26, 5, PRIMARY);
+        let marks = [N64_RED, N64_BLUE, PRIMARY, N64_YELLOW];
+        for (i, color) in marks.iter().enumerate() {
+            c.fill_round_rect(22 + i as i32 * 22, 18, 18, 18, 4, *color);
+        }
+        let w = Canvas::text_width(&mut self.fonts, Face::SemiBold, 76, "64");
+        c.text(
+            &mut self.fonts,
+            Face::SemiBold,
+            76,
+            (128 - w) / 2,
+            40,
+            PRIMARY,
+            "64",
+        );
+        c
     }
 
     // ------------------------------------------------------------------ drawing
 
     /// Draws the current screen and returns the canvas.
     pub fn render(&mut self) -> &Canvas {
-        if self.screen == Screen::Pause || (self.screen == Screen::Settings && self.backdrop.is_some()) {
+        if self.screen == Screen::Pause
+            || (self.screen == Screen::Settings && self.backdrop.is_some())
+        {
             self.draw_backdrop();
         } else {
             self.canvas.clear(BG_BOTTOM);
@@ -352,7 +443,8 @@ impl Gui {
 
     fn draw_header(&mut self, title: &str) {
         let w = WIDTH as i32;
-        self.canvas.fill_rect(0, 0, w, HEADER_H, with_alpha(0x000000FF, 90));
+        self.canvas
+            .fill_rect(0, 0, w, HEADER_H, with_alpha(0x000000FF, 90));
         self.canvas.fill_rect(0, HEADER_H - 2, w, 2, BORDER);
         // logo mark: four N64 colored blocks
         let marks = [N64_RED, N64_BLUE, PRIMARY, N64_YELLOW];
@@ -369,12 +461,20 @@ impl Gui {
     fn draw_footer(&mut self, hints: &[(&str, Color, &str)]) {
         let w = WIDTH as i32;
         let y = HEIGHT as i32 - FOOTER_H;
-        self.canvas.fill_rect(0, y, w, FOOTER_H, with_alpha(0x000000FF, 110));
+        self.canvas
+            .fill_rect(0, y, w, FOOTER_H, with_alpha(0x000000FF, 110));
         self.canvas.fill_rect(0, y, w, 2, BORDER);
         let mut x = MARGIN;
         for (glyph, color, label) in hints {
             self.canvas.fill_circle(x + 20, y + 42, 20, *color);
-            self.text_center(Face::SemiBold, SIZE_SMALL + 2, x + 20, y + 28, 0x000000FF, glyph);
+            self.text_center(
+                Face::SemiBold,
+                SIZE_SMALL + 2,
+                x + 20,
+                y + 28,
+                0x000000FF,
+                glyph,
+            );
             let used = self.text(Face::Regular, SIZE_BODY, x + 52, y + 26, TEXT, label);
             x += 52 + used + 44;
         }
@@ -385,7 +485,14 @@ impl Gui {
         let x = (WIDTH as i32 - w) / 2;
         let y = HEIGHT as i32 - FOOTER_H - 76;
         self.canvas.fill_round_rect(x, y, w, 52, RADIUS, N64_YELLOW);
-        self.text(Face::SemiBold, SIZE_BODY, x + 28, y + 8, ON_PRIMARY, message);
+        self.text(
+            Face::SemiBold,
+            SIZE_BODY,
+            x + 28,
+            y + 8,
+            ON_PRIMARY,
+            message,
+        );
     }
 
     fn draw_main(&mut self) {
@@ -397,28 +504,67 @@ impl Gui {
             self.draw_card(x, y, 560, 88, selected);
             let color = if selected { ON_PRIMARY } else { TEXT };
             self.text(Face::SemiBold, SIZE_H2, x + 32, y + 12, color, label);
-            let dim = if selected { with_alpha(ON_PRIMARY, 220) } else { TEXT_DIM };
+            let dim = if selected {
+                with_alpha(ON_PRIMARY, 220)
+            } else {
+                TEXT_DIM
+            };
             self.text(Face::Regular, SIZE_SMALL, x + 32, y + 54, dim, hint);
             y += 104;
         }
         // right panel: what the app is
         let px = 700;
-        self.canvas.fill_round_rect(px, HEADER_H + 40, WIDTH as i32 - px - MARGIN, 408, RADIUS, PANEL);
-        self.canvas.stroke_round_rect(px, HEADER_H + 40, WIDTH as i32 - px - MARGIN, 408, RADIUS, 2, BORDER);
-        self.text(Face::SemiBold, SIZE_H2, px + 32, HEADER_H + 64, PRIMARY, "Native Wii U port");
+        self.canvas.fill_round_rect(
+            px,
+            HEADER_H + 40,
+            WIDTH as i32 - px - MARGIN,
+            408,
+            RADIUS,
+            PANEL,
+        );
+        self.canvas.stroke_round_rect(
+            px,
+            HEADER_H + 40,
+            WIDTH as i32 - px - MARGIN,
+            408,
+            RADIUS,
+            2,
+            BORDER,
+        );
+        self.text(
+            Face::SemiBold,
+            SIZE_H2,
+            px + 32,
+            HEADER_H + 64,
+            PRIMARY,
+            "Native Wii U port",
+        );
         let count = self.roms.len();
         let lines = [
             "Port of the gopher64 emulator".to_string(),
             "Software rendering on the CPU".to_string(),
             String::new(),
-            format!("{} ROM{} on the SD card", count, if count == 1 { "" } else { "s" }),
+            format!(
+                "{} ROM{} on the SD card",
+                count,
+                if count == 1 { "" } else { "s" }
+            ),
             "ROM folder:".to_string(),
             "sd:/wiiu/apps/gopher64/roms".to_string(),
         ];
         let mut ly = HEADER_H + 124;
         for line in lines {
-            let fitted = self.fit(Face::Regular, SIZE_SMALL + 2, WIDTH as i32 - px - MARGIN - 64, &line);
-            let color = if line.starts_with("sd:") { TEXT } else { TEXT_DIM };
+            let fitted = self.fit(
+                Face::Regular,
+                SIZE_SMALL + 2,
+                WIDTH as i32 - px - MARGIN - 64,
+                &line,
+            );
+            let color = if line.starts_with("sd:") {
+                TEXT
+            } else {
+                TEXT_DIM
+            };
             self.text(Face::Regular, SIZE_SMALL + 2, px + 32, ly, color, &fitted);
             ly += 38;
         }
@@ -442,15 +588,30 @@ impl Gui {
         let top = HEADER_H + 24;
         let (first, _) = self.visible_range();
         if self.roms.is_empty() {
-            self.canvas.fill_round_rect(list_x, top, list_w, 300, RADIUS, PANEL);
-            self.text(Face::SemiBold, SIZE_H2, list_x + 32, top + 32, N64_YELLOW, "No ROMs found");
+            self.canvas
+                .fill_round_rect(list_x, top, list_w, 300, RADIUS, PANEL);
+            self.text(
+                Face::SemiBold,
+                SIZE_H2,
+                list_x + 32,
+                top + 32,
+                N64_YELLOW,
+                "No ROMs found",
+            );
             let help = [
                 "Copy .z64, .n64, .v64, .zip or .7z files to",
                 "sd:/wiiu/apps/gopher64/roms",
                 "then open this screen again.",
             ];
             for (i, line) in help.iter().enumerate() {
-                self.text(Face::Regular, SIZE_BODY, list_x + 32, top + 100 + i as i32 * 44, TEXT_DIM, line);
+                self.text(
+                    Face::Regular,
+                    SIZE_BODY,
+                    list_x + 32,
+                    top + 100 + i as i32 * 44,
+                    TEXT_DIM,
+                    line,
+                );
             }
         }
         let row_h = BROWSER_ROW_H;
@@ -462,50 +623,102 @@ impl Gui {
             let y = top + row as i32 * row_h;
             let selected = index == self.browser_index;
             self.draw_card(list_x, y, list_w, row_h - 8, selected);
-            let name = if entry.title.is_empty() { entry.name.clone() } else { entry.title.clone() };
+            let name = if entry.title.is_empty() {
+                entry.name.clone()
+            } else {
+                entry.title.clone()
+            };
             let name = self.fit(Face::SemiBold, SIZE_BODY, list_w - 200, &name);
             let color = if selected { ON_PRIMARY } else { TEXT };
             self.text(Face::SemiBold, SIZE_BODY, list_x + 24, y + 10, color, &name);
-            let dim = if selected { with_alpha(ON_PRIMARY, 220) } else { TEXT_DIM };
-            self.text_right(Face::Regular, SIZE_SMALL, list_x + list_w - 24, y + 14, dim, entry.region);
+            let dim = if selected {
+                with_alpha(ON_PRIMARY, 220)
+            } else {
+                TEXT_DIM
+            };
+            self.text_right(
+                Face::Regular,
+                SIZE_SMALL,
+                list_x + list_w - 24,
+                y + 14,
+                dim,
+                entry.region,
+            );
         }
         // scroll bar
         if self.roms.len() > BROWSER_ROWS {
             let track_h = BROWSER_ROWS as i32 * row_h - 8;
             let x = list_x + list_w + 12;
-            self.canvas.fill_round_rect(x, top, 8, track_h, 4, PANEL_RAISED);
+            self.canvas
+                .fill_round_rect(x, top, 8, track_h, 4, PANEL_RAISED);
             let thumb_h = (track_h * BROWSER_ROWS as i32 / self.roms.len() as i32).max(36);
-            let thumb_y = top + (track_h - thumb_h) * first as i32 / (self.roms.len() - BROWSER_ROWS) as i32;
-            self.canvas.fill_round_rect(x, thumb_y, 8, thumb_h, 4, PRIMARY);
+            let thumb_y =
+                top + (track_h - thumb_h) * first as i32 / (self.roms.len() - BROWSER_ROWS) as i32;
+            self.canvas
+                .fill_round_rect(x, thumb_y, 8, thumb_h, 4, PRIMARY);
         }
         // details
         let dx = list_x + list_w + 48;
         let dw = WIDTH as i32 - dx - MARGIN;
         self.canvas.fill_round_rect(dx, top, dw, 388, RADIUS, PANEL);
-        self.canvas.stroke_round_rect(dx, top, dw, 388, RADIUS, 2, BORDER);
+        self.canvas
+            .stroke_round_rect(dx, top, dw, 388, RADIUS, 2, BORDER);
         if let Some(entry) = self.roms.get(self.browser_index).cloned() {
-            let title = if entry.title.is_empty() { entry.name.clone() } else { entry.title.clone() };
+            let title = if entry.title.is_empty() {
+                entry.name.clone()
+            } else {
+                entry.title.clone()
+            };
             let title = self.fit(Face::SemiBold, SIZE_H2, dw - 48, &title);
             self.text(Face::SemiBold, SIZE_H2, dx + 24, top + 24, PRIMARY, &title);
             let rows = [
-                ("File", self.fit(Face::Regular, SIZE_SMALL + 2, dw - 160, &entry.name)),
+                (
+                    "File",
+                    self.fit(Face::Regular, SIZE_SMALL + 2, dw - 160, &entry.name),
+                ),
                 ("Size", rom::format_size(entry.size)),
-                ("Region", if entry.region.is_empty() { "-".to_string() } else { entry.region.to_string() }),
+                (
+                    "Region",
+                    if entry.region.is_empty() {
+                        "-".to_string()
+                    } else {
+                        entry.region.to_string()
+                    },
+                ),
             ];
             for (i, (label, value)) in rows.iter().enumerate() {
                 let y = top + 96 + i as i32 * 44;
                 self.text(Face::Regular, SIZE_SMALL + 2, dx + 24, y, TEXT_DIM, label);
                 self.text(Face::SemiBold, SIZE_SMALL + 2, dx + 140, y, TEXT, value);
             }
-            self.text(Face::Regular, SIZE_SMALL, dx + 24, top + 330, TEXT_DIM, "Press A to play");
+            self.text(
+                Face::Regular,
+                SIZE_SMALL,
+                dx + 24,
+                top + 330,
+                TEXT_DIM,
+                "Press A to play",
+            );
         }
         let counter = if self.roms.is_empty() {
             String::new()
         } else {
             format!("{} / {}", self.browser_index + 1, self.roms.len())
         };
-        self.text_right(Face::Regular, SIZE_SMALL, WIDTH as i32 - MARGIN, HEIGHT as i32 - FOOTER_H - 36, TEXT_DIM, &counter);
-        self.draw_footer(&[("A", PRIMARY, "Play"), ("B", N64_RED, "Back"), ("L", N64_BLUE, "Page up"), ("R", N64_BLUE, "Page down")]);
+        self.text_right(
+            Face::Regular,
+            SIZE_SMALL,
+            WIDTH as i32 - MARGIN,
+            HEIGHT as i32 - FOOTER_H - 36,
+            TEXT_DIM,
+            &counter,
+        );
+        self.draw_footer(&[
+            ("A", PRIMARY, "Play"),
+            ("B", N64_RED, "Back"),
+            ("L", N64_BLUE, "Page up"),
+            ("R", N64_BLUE, "Page down"),
+        ]);
     }
 
     /// First visible row and the number of rows shown.
@@ -523,11 +736,27 @@ impl Gui {
         self.draw_header("Settings");
         let s = self.settings.clone();
         let rows: [(&str, String, &str); SETTINGS_ROWS] = [
-            ("Screen size", s.scaling.label().to_string(), "How the game image fills the TV"),
-            ("Show frame rate", on_off(s.show_fps), "Display the speed while playing"),
+            (
+                "Screen size",
+                s.scaling.label().to_string(),
+                "How the game image fills the TV",
+            ),
+            (
+                "Show frame rate",
+                on_off(s.show_fps),
+                "Display the speed while playing",
+            ),
             ("Volume", format!("{}%", s.volume), "Game audio level"),
-            ("Overclock CPU", on_off(s.overclock), "Faster emulated CPU, fewer slowdowns in some games"),
-            ("Expansion Pak (8 MB)", on_off(s.expansion_pak), "Needed by a few games, turn off if one fails to start"),
+            (
+                "Overclock CPU",
+                on_off(s.overclock),
+                "Faster emulated CPU, fewer slowdowns in some games",
+            ),
+            (
+                "Expansion Pak (8 MB)",
+                on_off(s.expansion_pak),
+                "Needed by a few games, turn off if one fails to start",
+            ),
             ("Back", String::new(), ""),
         ];
         let x = MARGIN;
@@ -538,36 +767,70 @@ impl Gui {
             let h = 68;
             self.draw_card(x, y, w, h, selected);
             let fg = if selected { ON_PRIMARY } else { TEXT };
-            let dim = if selected { with_alpha(ON_PRIMARY, 220) } else { TEXT_DIM };
+            let dim = if selected {
+                with_alpha(ON_PRIMARY, 220)
+            } else {
+                TEXT_DIM
+            };
             if value.is_empty() {
                 self.text(Face::SemiBold, SIZE_BODY, x + 28, y + 16, fg, label);
             } else {
                 self.text(Face::SemiBold, SIZE_BODY, x + 28, y + 5, fg, label);
                 self.text(Face::Regular, SIZE_SMALL - 2, x + 28, y + 39, dim, hint);
-                let shown = if selected { format!("<  {value}  >") } else { value.clone() };
+                let shown = if selected {
+                    format!("<  {value}  >")
+                } else {
+                    value.clone()
+                };
                 self.text_right(Face::SemiBold, SIZE_BODY, x + w - 28, y + 16, fg, &shown);
             }
             y += h + 8;
         }
-        self.draw_footer(&[("A", PRIMARY, "Change"), ("D", N64_BLUE, "Adjust"), ("B", N64_RED, "Back")]);
+        self.draw_footer(&[
+            ("A", PRIMARY, "Change"),
+            ("D", N64_BLUE, "Adjust"),
+            ("B", N64_RED, "Back"),
+        ]);
     }
 
     fn draw_about(&mut self) {
         self.draw_header("About");
         let x = MARGIN;
         let w = WIDTH as i32 - 2 * MARGIN;
-        self.canvas.fill_round_rect(x, HEADER_H + 24, w, 440, RADIUS, PANEL);
-        self.canvas.stroke_round_rect(x, HEADER_H + 24, w, 440, RADIUS, 2, BORDER);
+        self.canvas
+            .fill_round_rect(x, HEADER_H + 24, w, 440, RADIUS, PANEL);
+        self.canvas
+            .stroke_round_rect(x, HEADER_H + 24, w, 440, RADIUS, 2, BORDER);
         let lines: [(Face, u16, Color, &str); 9] = [
             (Face::SemiBold, SIZE_H2, PRIMARY, "Gopher64 for Wii U"),
-            (Face::Regular, SIZE_BODY, TEXT, "Port of the gopher64 N64 emulator to the Wii U."),
+            (
+                Face::Regular,
+                SIZE_BODY,
+                TEXT,
+                "Port of the gopher64 N64 emulator to the Wii U.",
+            ),
             (Face::Regular, SIZE_BODY, TEXT_DIM, ""),
             (Face::SemiBold, SIZE_BODY, TEXT, "Emulator core"),
-            (Face::Regular, SIZE_SMALL + 2, TEXT_DIM, "gopher64 by Logan McNaughton and contributors (GPL-3.0)"),
+            (
+                Face::Regular,
+                SIZE_SMALL + 2,
+                TEXT_DIM,
+                "gopher64 by Logan McNaughton and contributors (GPL-3.0)",
+            ),
             (Face::SemiBold, SIZE_BODY, TEXT, "Wii U toolchain"),
-            (Face::Regular, SIZE_SMALL + 2, TEXT_DIM, "rust-wiiu: Rust for Cafe OS, cafe-sys bindings"),
+            (
+                Face::Regular,
+                SIZE_SMALL + 2,
+                TEXT_DIM,
+                "rust-wiiu: Rust for Cafe OS, cafe-sys bindings",
+            ),
             (Face::SemiBold, SIZE_BODY, TEXT, "Interface"),
-            (Face::Regular, SIZE_SMALL + 2, TEXT_DIM, "Layout inspired by Snes9x GX. Font: Chakra Petch (SIL OFL)."),
+            (
+                Face::Regular,
+                SIZE_SMALL + 2,
+                TEXT_DIM,
+                "Layout inspired by Snes9x GX. Font: Chakra Petch (SIL OFL).",
+            ),
         ];
         let mut y = HEADER_H + 48;
         for (face, px, color, text) in lines {
@@ -583,24 +846,42 @@ impl Gui {
         let h = PAUSE_ITEMS.len() as i32 * row_h + 96;
         let x = (WIDTH as i32 - w) / 2;
         let y = (HEIGHT as i32 - h) / 2;
-        self.canvas.fill_round_rect(x, y, w, h, RADIUS + 4, with_alpha(PANEL, 245));
-        self.canvas.stroke_round_rect(x, y, w, h, RADIUS + 4, 2, PRIMARY);
-        self.text_center(Face::SemiBold, SIZE_H2, x + w / 2, y + 20, PRIMARY, "Paused");
+        self.canvas
+            .fill_round_rect(x, y, w, h, RADIUS + 4, with_alpha(PANEL, 245));
+        self.canvas
+            .stroke_round_rect(x, y, w, h, RADIUS + 4, 2, PRIMARY);
+        self.text_center(
+            Face::SemiBold,
+            SIZE_H2,
+            x + w / 2,
+            y + 20,
+            PRIMARY,
+            "Paused",
+        );
         for (i, label) in PAUSE_ITEMS.iter().enumerate() {
             let ry = y + 84 + i as i32 * row_h;
             let selected = i == self.pause_index;
             if selected {
-                self.canvas.fill_round_rect(x + 20, ry, w - 40, row_h - 8, RADIUS, PRIMARY);
+                self.canvas
+                    .fill_round_rect(x + 20, ry, w - 40, row_h - 8, RADIUS, PRIMARY);
             }
             let fg = if selected { ON_PRIMARY } else { TEXT };
             self.text(Face::SemiBold, SIZE_BODY, x + 44, ry + 10, fg, label);
             if i == 4 {
                 let value = format!("{}", self.settings.state_slot + 1);
-                let shown = if selected { format!("<  {value}  >") } else { value };
+                let shown = if selected {
+                    format!("<  {value}  >")
+                } else {
+                    value
+                };
                 self.text_right(Face::SemiBold, SIZE_BODY, x + w - 44, ry + 10, fg, &shown);
             }
         }
-        self.draw_footer(&[("A", PRIMARY, "Select"), ("B", N64_RED, "Resume"), ("D", N64_BLUE, "Move")]);
+        self.draw_footer(&[
+            ("A", PRIMARY, "Select"),
+            ("B", N64_RED, "Resume"),
+            ("D", N64_BLUE, "Move"),
+        ]);
     }
 }
 

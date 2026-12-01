@@ -1,7 +1,10 @@
 //! Wii U entry point: platform start up, the launcher loop, and the game launch the desktop
 //! `run` performs.
 
-use crate::{cafe::display, cafe::menu, cafe::platform, device, gui::Action, retroachievements, ui, ui::SD_ROOT};
+use crate::{
+    cafe::display, cafe::menu, cafe::platform, device, gui::Action, retroachievements, ui,
+    ui::SD_ROOT,
+};
 use std::path::{Path, PathBuf};
 
 const FRAME: std::time::Duration = std::time::Duration::from_millis(16);

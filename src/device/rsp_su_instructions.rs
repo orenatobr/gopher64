@@ -5,10 +5,10 @@ include!(concat!(env!("OUT_DIR"), "/simd_bindings.rs"));
 #[cfg(target_arch = "aarch64")]
 include!("../compat/aarch64.rs");
 use crate::device;
-#[cfg(target_arch = "x86_64")]
-use std::arch::x86_64::*;
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 use crate::device::scalar_simd::*;
+#[cfg(target_arch = "x86_64")]
+use std::arch::x86_64::*;
 
 fn rd(opcode: u32) -> u32 {
     (opcode >> 11) & 0x1F

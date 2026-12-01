@@ -75,7 +75,8 @@ fn fps_label(show: bool) -> Option<String> {
 
 pub fn update_screen() {
     let settings = cafe::menu::settings();
-    let overlay = fps_label(settings.show_fps).map(|label| cafe::menu::with(|m| m.gui.badge(&label)));
+    let overlay =
+        fps_label(settings.show_fps).map(|label| cafe::menu::with(|m| m.gui.badge(&label)));
     with_rdp(|rdp| cafe::display::present_game(rdp.frame(), settings.scaling, overlay.as_ref()));
 }
 
@@ -129,7 +130,9 @@ pub fn check_callback(device: &mut device::Device) -> (bool, bool) {
     let pause_requested = cafe::menu::with(|m| m.poll().1);
     if device.cpu.running && pause_requested {
         let frame = with_rdp(|rdp| rdp.frame().clone());
-        let backdrop = frame.as_ref().map(|f| (f.pixels.as_slice(), f.width as usize, f.height as usize));
+        let backdrop = frame
+            .as_ref()
+            .map(|f| (f.pixels.as_slice(), f.width as usize, f.height as usize));
         cafe::menu::pause(device, backdrop);
     }
     (false, false)

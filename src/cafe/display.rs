@@ -81,7 +81,12 @@ pub fn present_canvas(canvas: &Canvas) {
     for y in 0..DRC_HEIGHT {
         let row = (y * 3 / 2) * canvas.width;
         for x in 0..DRC_WIDTH {
-            put_pixel(Screen::Drc, x as u32, y as u32, canvas.pixels[row + x * 3 / 2]);
+            put_pixel(
+                Screen::Drc,
+                x as u32,
+                y as u32,
+                canvas.pixels[row + x * 3 / 2],
+            );
         }
     }
     flip(Screen::Drc);
@@ -92,7 +97,12 @@ pub fn present_game(frame: &Frame, scaling: Scaling, overlay: Option<&Canvas>) {
     if frame.width == 0 || frame.height == 0 {
         return;
     }
-    let (x0, y0, out_w, out_h) = scaling.fit_rect(frame.width as usize, frame.height as usize, TV_WIDTH, TV_HEIGHT);
+    let (x0, y0, out_w, out_h) = scaling.fit_rect(
+        frame.width as usize,
+        frame.height as usize,
+        TV_WIDTH,
+        TV_HEIGHT,
+    );
     clear(Screen::Tv, BLACK);
     for y in 0..out_h {
         let src_row = (y * frame.height as usize / out_h) * frame.width as usize;
@@ -104,7 +114,12 @@ pub fn present_game(frame: &Frame, scaling: Scaling, overlay: Option<&Canvas>) {
     if let Some(overlay) = overlay {
         for y in 0..overlay.height {
             for x in 0..overlay.width {
-                put_pixel(Screen::Tv, (24 + x) as u32, (20 + y) as u32, overlay.pixels[y * overlay.width + x]);
+                put_pixel(
+                    Screen::Tv,
+                    (24 + x) as u32,
+                    (20 + y) as u32,
+                    overlay.pixels[y * overlay.width + x],
+                );
             }
         }
     }

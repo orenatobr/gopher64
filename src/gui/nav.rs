@@ -56,7 +56,9 @@ impl Repeater {
                 continue;
             }
             let frames = self.held[i];
-            if frames == 0 || (frames >= REPEAT_DELAY && (frames - REPEAT_DELAY).is_multiple_of(REPEAT_RATE)) {
+            if frames == 0
+                || (frames >= REPEAT_DELAY && (frames - REPEAT_DELAY).is_multiple_of(REPEAT_RATE))
+            {
                 out.push(nav);
             }
             self.held[i] = frames + 1;
@@ -71,7 +73,10 @@ mod tests {
     use super::*;
 
     fn dir(up: bool) -> Buttons {
-        Buttons { up, ..Default::default() }
+        Buttons {
+            up,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -88,7 +93,10 @@ mod tests {
         }
         assert_eq!(first_repeat, Some(REPEAT_DELAY));
         // press + (60 - 24) / 5 rounded up
-        assert_eq!(events, 1 + (60 - REPEAT_DELAY).div_ceil(REPEAT_RATE) as usize);
+        assert_eq!(
+            events,
+            1 + (60 - REPEAT_DELAY).div_ceil(REPEAT_RATE) as usize
+        );
     }
 
     #[test]
@@ -105,7 +113,10 @@ mod tests {
     #[test]
     fn action_buttons_fire_once_per_press() {
         let mut r = Repeater::default();
-        let a = Buttons { accept: true, ..Default::default() };
+        let a = Buttons {
+            accept: true,
+            ..Default::default()
+        };
         assert_eq!(r.update(a), vec![Nav::Accept]);
         for _ in 0..50 {
             assert!(r.update(a).is_empty());
@@ -117,7 +128,11 @@ mod tests {
     #[test]
     fn several_buttons_in_one_frame() {
         let mut r = Repeater::default();
-        let both = Buttons { down: true, back: true, ..Default::default() };
+        let both = Buttons {
+            down: true,
+            back: true,
+            ..Default::default()
+        };
         assert_eq!(r.update(both), vec![Nav::Back, Nav::Down]);
     }
 }

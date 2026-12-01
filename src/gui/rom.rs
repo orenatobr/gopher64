@@ -38,9 +38,17 @@ fn region_name(code: u8) -> &'static str {
 fn to_big_endian(header: &mut [u8]) {
     match header.first().copied() {
         // v64: every 16-bit pair is swapped
-        Some(0x37) => header.chunks_exact_mut(2).for_each(|c| c.swap(0, 1)),
+        Some(0x37) => header
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .for_each(|c| c.swap(0, 1)),
         // n64: every 32-bit word is reversed
-        Some(0x40) => header.chunks_exact_mut(4).for_each(|c| c.reverse()),
+        Some(0x40) => header
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .for_each(|c| c.reverse()),
         _ => {}
     }
 }
@@ -57,7 +65,13 @@ pub fn parse_header(header: &[u8]) -> Option<(String, &'static str)> {
     }
     let title: String = copy[0x20..0x34]
         .iter()
-        .map(|&b| if (0x20..0x7F).contains(&b) { b as char } else { ' ' })
+        .map(|&b| {
+            if (0x20..0x7F).contains(&b) {
+                b as char
+            } else {
+                ' '
+            }
+        })
         .collect::<String>()
         .trim()
         .to_string();
@@ -86,7 +100,13 @@ fn entry(path: PathBuf) -> RomEntry {
             region = r;
         }
     }
-    RomEntry { path, name, title, region, size }
+    RomEntry {
+        path,
+        name,
+        title,
+        region,
+        size,
+    }
 }
 
 fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
@@ -138,21 +158,33 @@ mod tests {
     #[test]
     fn parses_big_endian_header() {
         let h = header([0x80, 0x37, 0x12, 0x40], "BANJO-KAZOOIE", b'P');
-        assert_eq!(parse_header(&h), Some(("BANJO-KAZOOIE".to_string(), "Europe")));
+        assert_eq!(
+            parse_header(&h),
+            Some(("BANJO-KAZOOIE".to_string(), "Europe"))
+        );
     }
 
     #[test]
     fn parses_byte_swapped_header() {
         let mut h = header([0x80, 0x37, 0x12, 0x40], "ZELDA MAJORA", b'E');
-        h.chunks_exact_mut(2).for_each(|c| c.swap(0, 1));
+        h.as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .for_each(|c| c.swap(0, 1));
         assert_eq!(parse_header(&h), Some(("ZELDA MAJORA".to_string(), "USA")));
     }
 
     #[test]
     fn parses_little_endian_header() {
         let mut h = header([0x80, 0x37, 0x12, 0x40], "SUPER MARIO 64", b'J');
-        h.chunks_exact_mut(4).for_each(|c| c.reverse());
-        assert_eq!(parse_header(&h), Some(("SUPER MARIO 64".to_string(), "Japan")));
+        h.as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .for_each(|c| c.reverse());
+        assert_eq!(
+            parse_header(&h),
+            Some(("SUPER MARIO 64".to_string(), "Japan"))
+        );
     }
 
     #[test]

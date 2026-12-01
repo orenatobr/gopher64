@@ -29,7 +29,11 @@ fn bit(index: usize) -> u32 {
 }
 
 fn axis(value: f32) -> u32 {
-    let value = if value.abs() < STICK_DEADZONE { 0.0 } else { value };
+    let value = if value.abs() < STICK_DEADZONE {
+        0.0
+    } else {
+        value
+    };
     (value.clamp(-1.0, 1.0) * MAX_AXIS_VALUE).round() as i8 as u8 as u32
 }
 
@@ -52,9 +56,15 @@ pub fn map_pad(pad: &platform::Pad) -> u32 {
     set(held(Button::DOWN), D_DPAD);
     set(held(Button::LEFT), L_DPAD);
     set(held(Button::RIGHT), R_DPAD);
-    set(held(Button::X) || pad.right.1 > C_STICK_THRESHOLD, U_CBUTTON);
+    set(
+        held(Button::X) || pad.right.1 > C_STICK_THRESHOLD,
+        U_CBUTTON,
+    );
     set(pad.right.1 < -C_STICK_THRESHOLD, D_CBUTTON);
-    set(held(Button::Y) || pad.right.0 < -C_STICK_THRESHOLD, L_CBUTTON);
+    set(
+        held(Button::Y) || pad.right.0 < -C_STICK_THRESHOLD,
+        L_CBUTTON,
+    );
     set(pad.right.0 > C_STICK_THRESHOLD, R_CBUTTON);
     keys |= axis(pad.left.0) << X_AXIS_SHIFT;
     keys |= axis(pad.left.1) << Y_AXIS_SHIFT;

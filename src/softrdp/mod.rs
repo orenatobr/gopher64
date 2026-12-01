@@ -85,11 +85,17 @@ impl SoftRdp {
 
     /// Scans the VI framebuffer out into [`SoftRdp::frame`] using the registers set so far.
     pub fn render_frame(&mut self) {
-        let (width, height) = if self.info.pal { (320, 288) } else { (320, 240) };
+        let (width, height) = if self.info.pal {
+            (320, 288)
+        } else {
+            (320, 240)
+        };
         self.frame.width = width;
         self.frame.height = height;
         self.frame.pixels.clear();
-        self.frame.pixels.resize((width * height) as usize, 0x0000_00FF);
+        self.frame
+            .pixels
+            .resize((width * height) as usize, 0x0000_00FF);
     }
 
     /// The image produced by the last [`SoftRdp::render_frame`].

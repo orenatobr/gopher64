@@ -78,16 +78,28 @@ fn browser_paging_stays_in_range() {
     let (mut gui, _dir) = gui_with(20, "paging");
     press(&mut gui, &[Nav::Accept]);
     gui.set_roms(fake_roms(20));
-    press(&mut gui, &[Nav::PageDown, Nav::PageDown, Nav::PageDown, Nav::PageDown]);
-    assert_eq!(press(&mut gui, &[Nav::Accept]), Action::Launch(PathBuf::from("/roms/game19.z64")));
+    press(
+        &mut gui,
+        &[Nav::PageDown, Nav::PageDown, Nav::PageDown, Nav::PageDown],
+    );
+    assert_eq!(
+        press(&mut gui, &[Nav::Accept]),
+        Action::Launch(PathBuf::from("/roms/game19.z64"))
+    );
     press(&mut gui, &[Nav::PageUp; 10]);
-    assert_eq!(press(&mut gui, &[Nav::Accept]), Action::Launch(PathBuf::from("/roms/game0.z64")));
+    assert_eq!(
+        press(&mut gui, &[Nav::Accept]),
+        Action::Launch(PathBuf::from("/roms/game0.z64"))
+    );
 }
 
 #[test]
 fn empty_browser_does_not_launch() {
     let (mut gui, _dir) = gui_with(0, "empty");
-    assert_eq!(press(&mut gui, &[Nav::Accept, Nav::Down, Nav::Accept]), Action::None);
+    assert_eq!(
+        press(&mut gui, &[Nav::Accept, Nav::Down, Nav::Accept]),
+        Action::None
+    );
 }
 
 #[test]
@@ -130,8 +142,14 @@ fn pause_menu_actions() {
     assert_eq!(press(&mut gui, &[Nav::Accept]), Action::Resume);
     assert_eq!(press(&mut gui, &[Nav::Back]), Action::Resume);
     assert_eq!(press(&mut gui, &[Nav::Down, Nav::Accept]), Action::Reset);
-    assert_eq!(press(&mut gui, &[Nav::Down, Nav::Accept]), Action::SaveState(0));
-    assert_eq!(press(&mut gui, &[Nav::Down, Nav::Accept]), Action::LoadState(0));
+    assert_eq!(
+        press(&mut gui, &[Nav::Down, Nav::Accept]),
+        Action::SaveState(0)
+    );
+    assert_eq!(
+        press(&mut gui, &[Nav::Down, Nav::Accept]),
+        Action::LoadState(0)
+    );
     // slot row: Right moves to slot 2, wrapping at 10
     gui.handle(Nav::Down);
     gui.handle(Nav::Right);
@@ -142,9 +160,18 @@ fn pause_menu_actions() {
     assert_eq!(gui.settings.state_slot, 0);
     gui.handle(Nav::Left);
     assert_eq!(gui.settings.state_slot, 9);
-    assert_eq!(press(&mut gui, &[Nav::Up, Nav::Accept]), Action::LoadState(9));
+    assert_eq!(
+        press(&mut gui, &[Nav::Up, Nav::Accept]),
+        Action::LoadState(9)
+    );
     // last row quits to the menu
-    assert_eq!(press(&mut gui, &[Nav::Up, Nav::Up, Nav::Up, Nav::Up, Nav::Up, Nav::Up]), Action::None);
+    assert_eq!(
+        press(
+            &mut gui,
+            &[Nav::Up, Nav::Up, Nav::Up, Nav::Up, Nav::Up, Nav::Up]
+        ),
+        Action::None
+    );
     gui.open_pause(None);
     assert_eq!(press(&mut gui, &[Nav::Up, Nav::Accept]), Action::QuitToMenu);
 }
@@ -159,7 +186,11 @@ fn canvas_primitives_clip_and_blend() {
     // 50% white over (10,20,30)
     c.fill_rect(0, 0, 1, 1, rgba(255, 255, 255, 128));
     let p = c.pixels[0];
-    assert!((p >> 24) as i32 - 132 <= 1 && (p >> 24) as i32 - 132 >= -1, "r = {}", p >> 24);
+    assert!(
+        (p >> 24) as i32 - 132 <= 1 && (p >> 24) as i32 - 132 >= -1,
+        "r = {}",
+        p >> 24
+    );
     // fully outside draws nothing and does not panic
     c.fill_round_rect(50, 50, 10, 10, 3, rgba(1, 2, 3, 255));
     c.stroke_round_rect(-20, -20, 5, 5, 2, 1, rgba(1, 2, 3, 255));
@@ -177,11 +208,17 @@ fn png(width: usize, height: usize, pixels: &[u32]) -> Vec<u8> {
         for (n, slot) in table.iter_mut().enumerate() {
             let mut c = n as u32;
             for _ in 0..8 {
-                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                c = if c & 1 != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
             }
             *slot = c;
         }
-        !data.iter().fold(!0u32, |c, &b| table[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8))
+        !data.iter().fold(!0u32, |c, &b| {
+            table[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8)
+        })
     }
     let mut raw = Vec::new();
     for y in 0..height {
@@ -233,7 +270,12 @@ fn every_screen_renders_and_can_be_dumped() {
     let mut shots: Vec<(&str, Vec<u32>)> = Vec::new();
     let mut snap = |name: &'static str, gui: &mut Gui| {
         let canvas = gui.render();
-        let distinct = canvas.pixels.iter().take(canvas.width * 200).collect::<std::collections::HashSet<_>>().len();
+        let distinct = canvas
+            .pixels
+            .iter()
+            .take(canvas.width * 200)
+            .collect::<std::collections::HashSet<_>>()
+            .len();
         assert!(distinct > 8, "{name} looks empty ({distinct} colors)");
         shots.push((name, canvas.pixels.clone()));
     };
@@ -250,7 +292,9 @@ fn every_screen_renders_and_can_be_dumped() {
     snap("5-about", &mut gui);
     gui.open_pause(None);
     // a fake game frame behind the pause menu
-    let frame: Vec<u32> = (0..320 * 240).map(|i| rgba((i % 320 / 2) as u8, 120, (i / 320) as u8, 255)).collect();
+    let frame: Vec<u32> = (0..320 * 240)
+        .map(|i| rgba((i % 320 / 2) as u8, 120, (i / 320) as u8, 255))
+        .collect();
     gui.open_pause(Some((&frame, 320, 240)));
     snap("6-pause", &mut gui);
     gui.toast("State saved to slot 1");
@@ -260,4 +304,20 @@ fn every_screen_renders_and_can_be_dumped() {
             std::fs::write(dir.join(format!("{name}.png")), png(WIDTH, HEIGHT, &pixels)).unwrap();
         }
     }
+}
+
+/// Regenerates the home menu icon and splash screens in assets/wiiu.
+/// Run with `cargo test --lib generate_wuhb_assets -- --ignored`.
+#[test]
+#[ignore]
+fn generate_wuhb_assets() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/wiiu");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut gui, _tmp) = gui_with(0, "assets");
+    for (name, w, h) in [("tv.png", 1280, 720), ("drc.png", 854, 480)] {
+        let c = gui.splash(w, h);
+        std::fs::write(dir.join(name), png(w, h, &c.pixels)).unwrap();
+    }
+    let icon = gui.icon();
+    std::fs::write(dir.join("icon.png"), png(128, 128, &icon.pixels)).unwrap();
 }

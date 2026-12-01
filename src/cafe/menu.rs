@@ -40,7 +40,10 @@ fn parse_script(text: &str) -> VecDeque<(u64, Scripted)> {
     let mut out = VecDeque::new();
     for line in text.lines() {
         let mut parts = line.split_whitespace();
-        let (Some(frame), Some(name)) = (parts.next().and_then(|f| f.parse::<u64>().ok()), parts.next()) else {
+        let (Some(frame), Some(name)) = (
+            parts.next().and_then(|f| f.parse::<u64>().ok()),
+            parts.next(),
+        ) else {
             continue;
         };
         let event = match name {
@@ -64,7 +67,10 @@ impl Menu {
             .map(|t| parse_script(&t))
             .unwrap_or_default();
         Self {
-            gui: Gui::new(&root.join("roms"), Some(&root.join("config").join("interface.json"))),
+            gui: Gui::new(
+                &root.join("roms"),
+                Some(&root.join("config").join("interface.json")),
+            ),
             repeater: Repeater::default(),
             script,
             frame: 0,

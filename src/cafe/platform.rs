@@ -71,7 +71,12 @@ pub fn read_pad() -> Pad {
     let mut error = vpad::Error::SUCCESS;
     // SAFETY: `samples` holds MAX_SAMPLES zeroed, writable `Status` values.
     let count = unsafe {
-        vpad::read(vpad::Channel::C0, samples[0].as_mut_ptr(), MAX_SAMPLES as u32, &mut error)
+        vpad::read(
+            vpad::Channel::C0,
+            samples[0].as_mut_ptr(),
+            MAX_SAMPLES as u32,
+            &mut error,
+        )
     };
     let mut latest = LATEST.lock().unwrap();
     if count >= 1 && error == vpad::Error::SUCCESS {

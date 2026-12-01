@@ -10,6 +10,8 @@ mod device;
 #[cfg(not(target_os = "cafe"))]
 mod netplay;
 // The Wii U has no network stack or RetroAchievements client: inert stand-ins keep the core unchanged.
+#[cfg(any(target_os = "cafe", test))]
+mod gui;
 #[cfg(target_os = "cafe")]
 #[path = "cafe/netplay.rs"]
 mod netplay;
@@ -19,8 +21,6 @@ mod retroachievements;
 #[path = "cafe/retroachievements.rs"]
 mod retroachievements;
 mod savestates;
-#[cfg(any(target_os = "cafe", test))]
-mod gui;
 #[cfg(any(target_os = "cafe", feature = "softrdp", test))]
 mod softrdp;
 #[cfg(not(target_os = "cafe"))]

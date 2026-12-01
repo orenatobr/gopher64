@@ -23,11 +23,19 @@ impl Scaling {
 
     /// Where a `width` x `height` game image lands on a `target_w` x `target_h` screen:
     /// `(x, y, w, h)`.
-    pub fn fit_rect(self, width: usize, height: usize, target_w: usize, target_h: usize) -> (usize, usize, usize, usize) {
+    pub fn fit_rect(
+        self,
+        width: usize,
+        height: usize,
+        target_w: usize,
+        target_h: usize,
+    ) -> (usize, usize, usize, usize) {
         let (w, h) = match self {
             Scaling::Stretch => (target_w, target_h),
             Scaling::Integer => {
-                let k = (target_w / width.max(1)).min(target_h / height.max(1)).max(1);
+                let k = (target_w / width.max(1))
+                    .min(target_h / height.max(1))
+                    .max(1);
                 (width * k, height * k)
             }
             Scaling::Fit => {
@@ -36,7 +44,12 @@ impl Scaling {
                 (h * 4 / 3, h)
             }
         };
-        (target_w.saturating_sub(w) / 2, target_h.saturating_sub(h) / 2, w, h)
+        (
+            target_w.saturating_sub(w) / 2,
+            target_h.saturating_sub(h) / 2,
+            w,
+            h,
+        )
     }
 
     pub fn next(self, forward: bool) -> Scaling {
@@ -88,7 +101,10 @@ impl GuiSettings {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)
+        std::fs::write(
+            path,
+            serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?,
+        )
     }
 }
 
@@ -100,9 +116,11 @@ mod tests {
     fn round_trips_and_clamps() {
         let dir = std::env::temp_dir().join("gopher64-gui-settings-test");
         let path = dir.join("gui.json");
-        let mut s = GuiSettings::default();
-        s.volume = 35;
-        s.scaling = Scaling::Stretch;
+        let s = GuiSettings {
+            volume: 35,
+            scaling: Scaling::Stretch,
+            ..Default::default()
+        };
         s.save(&path).unwrap();
         assert_eq!(GuiSettings::load(&path), s);
 
@@ -119,11 +137,23 @@ mod tests {
 
     #[test]
     fn fit_keeps_four_by_three_and_centers() {
-        assert_eq!(Scaling::Fit.fit_rect(320, 240, 1280, 720), (160, 0, 960, 720));
-        assert_eq!(Scaling::Stretch.fit_rect(320, 240, 1280, 720), (0, 0, 1280, 720));
-        assert_eq!(Scaling::Integer.fit_rect(320, 240, 1280, 720), (160, 0, 960, 720));
+        assert_eq!(
+            Scaling::Fit.fit_rect(320, 240, 1280, 720),
+            (160, 0, 960, 720)
+        );
+        assert_eq!(
+            Scaling::Stretch.fit_rect(320, 240, 1280, 720),
+            (0, 0, 1280, 720)
+        );
+        assert_eq!(
+            Scaling::Integer.fit_rect(320, 240, 1280, 720),
+            (160, 0, 960, 720)
+        );
         // 3x of 400x300 would overflow the 720 rows, so 2x
-        assert_eq!(Scaling::Integer.fit_rect(400, 300, 1280, 720), (240, 60, 800, 600));
+        assert_eq!(
+            Scaling::Integer.fit_rect(400, 300, 1280, 720),
+            (240, 60, 800, 600)
+        );
         // a 4:3 screen leaves no bars for Fit
         assert_eq!(Scaling::Fit.fit_rect(320, 240, 800, 600), (0, 0, 800, 600));
     }

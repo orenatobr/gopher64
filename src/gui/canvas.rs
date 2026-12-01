@@ -87,7 +87,11 @@ impl Canvas {
     /// Vertical gradient over the whole canvas rows `y..y + h`.
     pub fn gradient_v(&mut self, y: i32, h: i32, top: Color, bottom: Color) {
         for row in 0..h {
-            let t = if h > 1 { (row * 255 / (h - 1)) as u32 } else { 0 };
+            let t = if h > 1 {
+                (row * 255 / (h - 1)) as u32
+            } else {
+                0
+            };
             self.fill_rect(0, y + row, self.width as i32, 1, mix(top, bottom, t));
         }
     }
@@ -144,7 +148,17 @@ impl Canvas {
     }
 
     /// Outline of a rounded rectangle, `thick` pixels wide, drawn inside the bounds.
-    pub fn stroke_round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, thick: i32, color: Color) {
+    #[allow(clippy::too_many_arguments)] // drawing primitives take a rectangle plus style
+    pub fn stroke_round_rect(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        r: i32,
+        thick: i32,
+        color: Color,
+    ) {
         let r = r.min(w / 2).min(h / 2).max(0);
         for py in 0..h {
             let yy = y + py;
@@ -158,7 +172,13 @@ impl Canvas {
                 }
                 let outer = Self::round_coverage(w, h, r, px, py);
                 let inner = if px >= thick && py >= thick && px < w - thick && py < h - thick {
-                    Self::round_coverage(w - 2 * thick, h - 2 * thick, (r - thick).max(0), px - thick, py - thick)
+                    Self::round_coverage(
+                        w - 2 * thick,
+                        h - 2 * thick,
+                        (r - thick).max(0),
+                        px - thick,
+                        py - thick,
+                    )
                 } else {
                     0
                 };
@@ -171,10 +191,19 @@ impl Canvas {
     }
 
     /// Soft glow around a rounded rectangle: a few expanding translucent outlines.
+    #[allow(clippy::too_many_arguments)] // drawing primitives take a rectangle plus style
     pub fn glow(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, color: Color, spread: i32) {
         for i in (1..=spread).rev() {
             let alpha = (60 * (spread - i + 1) / spread) as u8;
-            self.stroke_round_rect(x - i, y - i, w + 2 * i, h + 2 * i, r + i, 1, with_alpha(color, alpha));
+            self.stroke_round_rect(
+                x - i,
+                y - i,
+                w + 2 * i,
+                h + 2 * i,
+                r + i,
+                1,
+                with_alpha(color, alpha),
+            );
         }
     }
 
@@ -191,7 +220,17 @@ impl Canvas {
     }
 
     /// Draws `text` with its top-left at (x, y). Returns the advance width in pixels.
-    pub fn text(&mut self, fonts: &mut Fonts, face: super::font::Face, px: u16, x: i32, y: i32, color: Color, text: &str) -> i32 {
+    #[allow(clippy::too_many_arguments)] // drawing primitives take a rectangle plus style
+    pub fn text(
+        &mut self,
+        fonts: &mut Fonts,
+        face: super::font::Face,
+        px: u16,
+        x: i32,
+        y: i32,
+        color: Color,
+        text: &str,
+    ) -> i32 {
         let ascent = fonts.ascent(face, px);
         let mut pen = x as f32;
         for ch in text.chars() {
