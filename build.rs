@@ -5,6 +5,12 @@ fn main() {
     println!("cargo::rerun-if-changed=data/translations");
     println!("cargo::rerun-if-changed=data/ui");
 
+    // The Wii U (Cafe OS) has no Vulkan, SDL, C toolchain or GUI: the port supplies its own backends.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("cafe") {
+        emit_version_env();
+        return;
+    }
+
     #[cfg(feature = "gui")]
     {
         let slint_config = slint_build::CompilerConfiguration::new()
@@ -283,6 +289,10 @@ fn main() {
             .compile("simd");
     }
 
+    emit_version_env();
+}
+
+fn emit_version_env() {
     let mut git_output = std::process::Command::new("git");
     git_output.args(["describe", "--dirty"]);
 

@@ -919,6 +919,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "cafe-sys"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78c6ffd990af6589b5a3f3af481ff36736080d63e3a1383715290bd2a56710b6"
+
+[[package]]
 name = "calloop"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2376,6 +2382,7 @@ name = "gopher64"
 version = "1.2.4"
 dependencies = [
  "bindgen",
+ "cafe-sys",
  "cc",
  "clap",
  "dirs",
@@ -2383,6 +2390,7 @@ dependencies = [
  "encoding_rs",
  "fatfs",
  "futures",
+ "getrandom 0.4.3",
  "ggrs",
  "jni 0.22.4",
  "matchbox_socket",
