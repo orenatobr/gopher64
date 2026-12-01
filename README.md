@@ -91,10 +91,10 @@ to drive the menu without a controller.
 
 | Area | State |
 | --- | --- |
-| Core (CPU, FPU, RSP with scalar vector unit, memory, savestates) | Builds and boots on the Wii U target |
+| Core (CPU, FPU, RSP with scalar vector unit, memory, savestates) | Builds and boots on the Wii U target. CPU state matches the desktop build frame for frame (checked on Banjo-Kazooie with the `state-hash` feature, 50 frames) |
 | Launcher, settings, pause menu | Working, tested on the host and in Cemu |
 | Video | Software RDP in progress |
-| Audio | Not implemented yet (samples are received and dropped) |
+| Audio | Output through AX. Starts and runs in Cemu; sound quality not listened to yet |
 | Controller | GamePad only |
 | Netplay, RetroAchievements, USB, Game Boy cart | Not available on the Wii U |
 | Speed on real hardware | Not measured |
