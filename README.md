@@ -22,7 +22,7 @@ desktop to the upstream project.
 | **Settings** | **Pause menu** |
 | ![Settings](docs/screenshots/settings.jpg) | ![Pause menu](docs/screenshots/pause-menu.jpg) |
 
-These are rendered by the host tests from the same code the Wii U runs (`GUI_DUMP_DIR`), not photos of a console.
+These are rendered by the host tests from the same code the Wii U runs (`GUI_DUMP_DIR`), not photos of a console. The `ui-guidelines` review is in [docs/UI_REVIEW.md](docs/UI_REVIEW.md).
 
 ## Why a software renderer
 
