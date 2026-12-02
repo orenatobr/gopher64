@@ -158,7 +158,7 @@ fn execute(st: &mut State, ram: &mut Rdram, op: u32, w: &[u32]) {
     let (w1, w2) = (w[0], w[1]);
     match op {
         0x08..=0x0F => raster::triangle(st, ram, op, w),
-        0x24 | 0x25 => raster::texture_rectangle(st, ram, w1, w2, op == 0x25),
+        0x24 | 0x25 => raster::texture_rectangle(st, ram, w, op == 0x25),
         0x2A => st.key_gb = w2,
         0x2B => st.key_r = w2,
         0x2C => st.convert = w1,

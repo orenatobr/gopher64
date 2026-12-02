@@ -14,7 +14,9 @@
 
 mod cmd;
 mod mem;
+mod pixel;
 mod raster;
+mod sample;
 mod state;
 mod texture;
 mod vi;

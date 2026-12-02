@@ -309,3 +309,273 @@ fn savestate_round_trips_and_ignores_short_buffers() {
     other.rdp.save_state(&mut again);
     assert!(before == again);
 }
+
+/// 32-bit colour buffer at `FB_ADDR`, 320 wide.
+fn color_image_32() -> [u32; 2] {
+    [(0x3F << 24) | (3 << 19) | 319, FB_ADDR]
+}
+
+fn pixel32(h: &mut Harness, x: u32, y: u32) -> u32 {
+    h.ram().word(FB_ADDR + (y * 320 + x) * 4)
+}
+
+/// Other modes for 1-cycle drawing with the given low word (Z compare and update bits).
+fn other_modes_1cycle(low: u32) -> [u32; 2] {
+    [0x2F << 24, low]
+}
+
+/// Combiner that outputs the primitive colour unchanged (RGB and alpha).
+fn combine_prim() -> [u32; 2] {
+    // RGB: (PRIM - 0) * PRIM_ALPHA + 0. Alpha: (0 - 0) * 0 + PRIM_ALPHA (alpha D takes PRIM).
+    [(0x3C << 24) | (3 << 20) | (3 << 15), 3 << 9]
+}
+
+fn set_prim(color: u32) -> [u32; 2] {
+    [0x3A << 24, color]
+}
+
+/// Flat triangle words (8 words) covering x in [2, 12) and y in [2, 10), with opcode `op`.
+fn rect_triangle(op: u32) -> Vec<u32> {
+    vec![
+        (op << 24) | 40, // yl = 10 px
+        (8 << 16) | 8,   // ym = yh = 2 px
+        2 << 16,         // xl = 2 px
+        0,               // dxldy
+        12 << 16,        // xh = 12 px
+        0,               // dxhdy
+        2 << 16,         // xm = 2 px
+        0,               // dxmdy
+    ]
+}
+
+fn cat(parts: &[&[u32]]) -> Vec<u32> {
+    parts.iter().flat_map(|p| p.iter().copied()).collect()
+}
+
+#[test]
+fn flat_triangle_fills_inside_its_edges_only() {
+    let mut h = Harness::new();
+    let tri = rect_triangle(0x08);
+    let list = cat(&[
+        &color_image_32(),
+        &other_modes_1cycle(0),
+        &scissor_words(),
+        &set_prim(0x1122_33FF),
+        &combine_prim(),
+        &tri,
+        &sync_full(),
+    ]);
+    assert!(h.submit(LIST_ADDR, &list, 0) > 0);
+    assert_eq!(pixel32(&mut h, 2, 2), 0x1122_33FF);
+    assert_eq!(pixel32(&mut h, 11, 9), 0x1122_33FF);
+    assert_eq!(pixel32(&mut h, 1, 5), 0);
+    assert_eq!(pixel32(&mut h, 12, 5), 0);
+    assert_eq!(pixel32(&mut h, 5, 10), 0);
+}
+
+#[test]
+fn shaded_triangle_interpolates_the_vertex_colour() {
+    let mut h = Harness::new();
+    // Shade block: R=200, G=100 in word 0, B=50, A=255 in word 1. Gradients are zero.
+    let shade = [
+        (200 << 16) | 100,
+        (50 << 16) | 255,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let tri = rect_triangle(0x0C);
+    let combine = [
+        (0x3C << 24) | (4 << 20) | (4 << 15) | (4 << 12) | (4 << 9),
+        (7 << 15) | (7 << 9),
+    ];
+    let list = cat(&[
+        &color_image_32(),
+        &other_modes_1cycle(0),
+        &scissor_words(),
+        &combine,
+        &tri,
+        &shade,
+        &sync_full(),
+    ]);
+    h.submit(LIST_ADDR, &list, 0);
+    assert_eq!(pixel32(&mut h, 5, 5), 0xC8_64_32_FF);
+}
+
+#[test]
+fn textured_triangle_samples_the_tile() {
+    let mut h = Harness::new();
+    // RGBA16 tile 0 at TMEM 0, 4x4 texels, row pitch of one 64-bit word.
+    let set_tile = [(0x35 << 24) | (2 << 19) | (1 << 9), 0];
+    let set_size = [0x32 << 24, (3 << 2) << 12 | (3 << 2)];
+    h.rdp.state.tmem[0] = 0xF8; // texel (0, 0) = opaque red
+    h.rdp.state.tmem[1] = 0x01;
+    let tri = rect_triangle(0x0A);
+    // Texture block: S = 0, T = 0, W = 1.0 (unused without perspective).
+    let mut tex = [0u32; 16];
+    tex[1] = 0x0001_0000;
+    // Cycle 0: colour = TEX0 colour, alpha = TEX0 alpha.
+    let combine = [
+        (0x3C << 24) | (1 << 20) | (1 << 15) | (1 << 12) | (1 << 9),
+        0,
+    ];
+    let list = cat(&[
+        &color_image_32(),
+        &other_modes_1cycle(0),
+        &scissor_words(),
+        &set_tile,
+        &set_size,
+        &combine,
+        &tri,
+        &tex,
+        &sync_full(),
+    ]);
+    h.submit(LIST_ADDR, &list, 0);
+    assert_eq!(pixel32(&mut h, 4, 4), 0xFF00_00FF);
+}
+
+#[test]
+fn z_buffer_keeps_the_nearest_triangle() {
+    let mut h = Harness::new();
+    const Z_ADDR: u32 = 0x30_0000;
+    {
+        let mut ram = h.ram();
+        for i in 0..(320 * 240) {
+            // 0x3FFF is the far plane in the stored 14-bit encoding.
+            ram.set_half(Z_ADDR + i * 2, 0x3FFF);
+        }
+    }
+    let z_image = [0x3E << 24, Z_ADDR];
+    let base = cat(&[
+        &color_image_32(),
+        &z_image,
+        &other_modes_1cycle((1 << 4) | (1 << 5)),
+        &scissor_words(),
+        &combine_prim(),
+    ]);
+    // Z block: z18 << 14 in the first word, no slope. Opcode 0x09 is a flat Z triangle.
+    let ztri = |z18: u32| {
+        let mut t = rect_triangle(0x09);
+        t.extend_from_slice(&[z18 << 14, 0, 0, 0]);
+        t
+    };
+
+    let far = cat(&[&base, &set_prim(0xFF00_00FF), &ztri(0x2000), &sync_full()]);
+    h.submit(LIST_ADDR, &far, 0);
+    assert_eq!(pixel32(&mut h, 5, 5), 0xFF00_00FF);
+
+    let near = cat(&[&base, &set_prim(0x00FF_00FF), &ztri(0x1000), &sync_full()]);
+    h.submit(LIST_ADDR, &near, 0);
+    assert_eq!(pixel32(&mut h, 5, 5), 0x00FF_00FF, "nearer triangle wins");
+
+    let behind = cat(&[&base, &set_prim(0x0000_FFFF), &ztri(0x3000), &sync_full()]);
+    h.submit(LIST_ADDR, &behind, 0);
+    assert_eq!(
+        pixel32(&mut h, 5, 5),
+        0x00FF_00FF,
+        "farther triangle is rejected"
+    );
+}
+
+#[test]
+fn copy_mode_texture_rectangle_copies_raw_texels() {
+    let mut h = Harness::new();
+    let set_tile = [(0x35 << 24) | (2 << 19) | (1 << 9), 0];
+    let set_size = [0x32 << 24, (3 << 2) << 12 | (3 << 2)];
+    h.rdp.state.tmem[0] = 0x12;
+    h.rdp.state.tmem[1] = 0x34;
+    // Copy mode (cycle type 2) with a 16-bit colour buffer.
+    let list = cat(&[
+        &set_color_image_16(),
+        &[(0x2F << 24) | (2 << 20), 0],
+        &scissor_words(),
+        &set_tile,
+        &set_size,
+        // TEXTURE_RECTANGLE over x 0..=3, y 0..=3, S = T = 0, no slope.
+        &[(0x24 << 24) | (16 << 12) | 16, 0, 0, 0],
+        &sync_full(),
+    ]);
+    h.submit(LIST_ADDR, &list, 0);
+    assert_eq!(h.pixel16(0, 0), 0x1234);
+    assert_eq!(h.pixel16(3, 3), 0x1234);
+}
+
+/// The whole 320x240, 32-bit colour buffer as a frame, for PNG dumps.
+fn fb_frame(h: &mut Harness) -> Frame {
+    let mut pixels = Vec::with_capacity(320 * 240);
+    for y in 0..240 {
+        for x in 0..320 {
+            pixels.push(pixel32(h, x, y));
+        }
+    }
+    Frame {
+        width: 320,
+        height: 240,
+        pixels,
+    }
+}
+
+#[test]
+fn shaded_gradient_rises_left_to_right_and_dumps_a_scene() {
+    let mut h = Harness::new();
+    // Red starts at 40 on the left edge and rises 4 per pixel; green and blue are flat.
+    let shade = [
+        (40 << 16) | 100,
+        (50 << 16) | 255,
+        4 << 16,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let combine = [
+        (0x3C << 24) | (4 << 20) | (4 << 15) | (4 << 12) | (4 << 9),
+        (7 << 15) | (7 << 9),
+    ];
+    // A second, flat, Z-less triangle lower down the screen, to see two primitives in one dump.
+    let mut low = rect_triangle(0x08);
+    // Spans y 16..26 (subpixel 64..104), flat top.
+    low[1] = (64 << 16) | 64;
+    low[0] = (0x08 << 24) | 104;
+    let list = cat(&[
+        &color_image_32(),
+        &other_modes_1cycle(0),
+        &scissor_words(),
+        &combine,
+        &rect_triangle(0x0C),
+        &shade,
+        &set_prim(0x2060_A0FF),
+        &combine_prim(),
+        &low,
+        &sync_full(),
+    ]);
+    h.submit(LIST_ADDR, &list, 0);
+    let left = pixel32(&mut h, 2, 5) >> 24;
+    let right = pixel32(&mut h, 11, 5) >> 24;
+    assert!(
+        right > left,
+        "red rises across the triangle: {left} -> {right}"
+    );
+    assert_eq!(pixel32(&mut h, 5, 20), 0x2060_A0FF, "flat triangle below");
+    dump("shaded_gradient_scene", &fb_frame(&mut h));
+}
