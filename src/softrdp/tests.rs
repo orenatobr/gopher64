@@ -330,6 +330,11 @@ fn combine_prim() -> [u32; 2] {
     [(0x3C << 24) | (3 << 20) | (3 << 15), 3 << 9]
 }
 
+/// Combiner that outputs PRIM exactly (rgb and alpha), through the D inputs.
+fn combine_prim_d() -> [u32; 2] {
+    [0x3C << 24, (3 << 15) | (3 << 9)]
+}
+
 fn set_prim(color: u32) -> [u32; 2] {
     [0x3A << 24, color]
 }
@@ -601,4 +606,43 @@ fn ym_above_yh_walks_only_the_middle_edge() {
     assert_eq!(pixel32(&mut h, 5, 5), 0xFFFF_FFFF);
     assert_eq!(pixel32(&mut h, 11, 5), 0xFFFF_FFFF);
     assert_eq!(pixel32(&mut h, 12, 5), 0);
+}
+
+#[test]
+fn blender_runs_only_with_force_blend() {
+    let mut h = Harness::new();
+    let blue = cat(&[
+        &color_image_32(),
+        &other_modes_1cycle(0),
+        &scissor_words(),
+        &set_prim(0x0000_FFFF),
+        &combine_prim_d(),
+        &rect_triangle(0x08),
+        &sync_full(),
+    ]);
+    h.submit(LIST_ADDR, &blue, 0);
+
+    // Image read enabled but no force blend: the half-transparent red replaces the blue.
+    let red = cat(&[
+        &other_modes_1cycle(1 << 6),
+        &set_prim(0xFF00_0080),
+        &rect_triangle(0x08),
+        &sync_full(),
+    ]);
+    h.submit(LIST_ADDR, &red, 0);
+    assert_eq!(pixel32(&mut h, 5, 5), 0xFF00_0080);
+
+    // Force blend: (red * 128 + blue * 127) / 255 for red and blue.
+    h.submit(LIST_ADDR, &blue, 0);
+    let forced = cat(&[
+        &// Blend: P = pixel, A = pixel alpha, M = memory (m2a = 1), B = 1 - A.
+        other_modes_1cycle((1 << 6) | (1 << 14) | (1 << 22)),
+        &set_prim(0xFF00_0080),
+        &rect_triangle(0x08),
+        &sync_full(),
+    ]);
+    h.submit(LIST_ADDR, &forced, 0);
+    let p = pixel32(&mut h, 5, 5);
+    assert_eq!(p >> 24, 128, "red channel");
+    assert_eq!((p >> 8) & 0xFF, 127, "blue channel");
 }

@@ -105,7 +105,8 @@ struct Prim {
     z_compare: bool,
     z_update: bool,
     alpha_compare: bool,
-    image_read: bool,
+    /// The blender runs only when forced (AA coverage blending is not modelled).
+    blend: bool,
     fog: [i32; 4],
 }
 
@@ -132,7 +133,7 @@ impl Prim {
             z_compare: m2 & (1 << 4) != 0,
             z_update: m2 & (1 << 5) != 0,
             alpha_compare: m2 & 1 != 0,
-            image_read: m2 & (1 << 6) != 0,
+            blend: m2 & (1 << 14) != 0,
             fog: pixel::rgba(st.fog_color),
         }
     }
@@ -188,7 +189,7 @@ fn draw_pixel(st: &State, ram: &mut Rdram, p: &Prim, x: i32, y: i32, dxp: i64, d
     if p.alpha_compare && color[3] < inputs.env[3] {
         return;
     }
-    let out = if p.image_read {
+    let out = if p.blend {
         let mem = p.target.read(ram, x, y);
         pixel::blend(st, color, mem, p.cycles - 1, p.fog)
     } else {
