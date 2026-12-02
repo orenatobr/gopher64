@@ -144,10 +144,72 @@ fn channel(v: i64) -> i32 {
     ((v >> 16) as i32).clamp(0, 255)
 }
 
-/// Shades and writes one pixel. `dxp`, `dyp` are the offsets from the primitive's anchor.
-fn draw_pixel(st: &State, ram: &mut Rdram, p: &Prim, x: i32, y: i32, dxp: i64, dyp: i64) {
-    let z =
-        p.z.map(|pl| ((pl.at(dxp, dyp) >> 14) as i32).clamp(0, 0x3_FFFF));
+/// Attribute values at one pixel, in the planes' 16.16 fixed point (`z` before its shift).
+#[derive(Clone, Copy, Default)]
+struct Vals {
+    z: i64,
+    shade: [i64; 4],
+    s: i64,
+    t: i64,
+    w: i64,
+}
+
+impl Vals {
+    #[inline]
+    fn add(&mut self, d: &Vals) {
+        self.z += d.z;
+        for k in 0..4 {
+            self.shade[k] += d.shade[k];
+        }
+        self.s += d.s;
+        self.t += d.t;
+        self.w += d.w;
+    }
+}
+
+impl Prim {
+    /// Attribute values at offset (`dxp`, `dyp`) from the anchor.
+    fn eval(&self, dxp: i64, dyp: i64) -> Vals {
+        let mut v = Vals::default();
+        if let Some(z) = &self.z {
+            v.z = z.at(dxp, dyp);
+        }
+        if let Some(sh) = &self.shade {
+            for k in 0..4 {
+                v.shade[k] = sh[k].at(dxp, dyp);
+            }
+        }
+        if let Some(tx) = &self.tex {
+            v.s = tx[0].at(dxp, dyp);
+            v.t = tx[1].at(dxp, dyp);
+            v.w = tx[2].at(dxp, dyp);
+        }
+        v
+    }
+
+    /// How much every attribute changes from one pixel to the next in x.
+    fn step_x(&self) -> Vals {
+        let mut d = Vals::default();
+        if let Some(z) = &self.z {
+            d.z = z.dx;
+        }
+        if let Some(sh) = &self.shade {
+            for k in 0..4 {
+                d.shade[k] = sh[k].dx;
+            }
+        }
+        if let Some(tx) = &self.tex {
+            d.s = tx[0].dx;
+            d.t = tx[1].dx;
+            d.w = tx[2].dx;
+        }
+        d
+    }
+}
+
+/// Shades and writes one pixel from its attribute values.
+fn draw_pixel(st: &State, ram: &mut Rdram, p: &Prim, x: i32, y: i32, v: &Vals) {
+    let z = p.z.map(|_| ((v.z >> 14) as i32).clamp(0, 0x3_FFFF));
     if let (Some(z), true) = (z, p.z_compare) {
         let stored = pixel::z_decompress(p.target.z_read(ram, x, y));
         if !pixel::z_pass(st, z, stored) {
@@ -160,24 +222,20 @@ fn draw_pixel(st: &State, ram: &mut Rdram, p: &Prim, x: i32, y: i32, dxp: i64, d
         env: pixel::rgba(st.env_color),
         ..Inputs::default()
     };
-    if let Some(sh) = &p.shade {
+    if p.shade.is_some() {
         inputs.shade = [
-            channel(sh[0].at(dxp, dyp)),
-            channel(sh[1].at(dxp, dyp)),
-            channel(sh[2].at(dxp, dyp)),
-            channel(sh[3].at(dxp, dyp)),
+            channel(v.shade[0]),
+            channel(v.shade[1]),
+            channel(v.shade[2]),
+            channel(v.shade[3]),
         ];
     }
-    if let Some(tx) = &p.tex {
-        let (sv, tv) = (tx[0].at(dxp, dyp), tx[1].at(dxp, dyp));
+    if p.tex.is_some() {
         let (s16, t16) = if p.persp {
-            let w = match tx[2].at(dxp, dyp) {
-                0 => ONE,
-                w => w,
-            };
-            ((sv << 16) / w, (tv << 16) / w)
+            let w = if v.w == 0 { ONE } else { v.w };
+            ((v.s << 16) / w, (v.t << 16) / w)
         } else {
-            (sv, tv)
+            (v.s, v.t)
         };
         inputs.tex0 = sample::sample(st, &p.tiles[0], s16, t16, p.bilerp[0]);
         if p.cycles == 2 {
@@ -286,9 +344,12 @@ fn walk_triangle(st: &State, ram: &mut Rdram, p: &Prim, flip: bool, edges: &Edge
         let x1 = (((right - ONE / 2 + ONE - 1) >> 16) - 1)
             .min(i64::from(sc.x_last))
             .min(i64::from(p.target.width) - 1);
+        // Evaluate the attributes once at the first pixel, then step them in x.
+        let mut v = p.eval(x0 * ONE + ONE / 2 - xh0, dyh);
+        let step = p.step_x();
         for px in x0..=x1 {
-            let xs = px * ONE + ONE / 2;
-            draw_pixel(st, ram, p, px as i32, y, xs - xh0, dyh);
+            draw_pixel(st, ram, p, px as i32, y, &v);
+            v.add(&step);
         }
     }
 }
@@ -389,7 +450,8 @@ pub fn texture_rectangle(st: &mut State, ram: &mut Rdram, w: &[u32], flip: bool)
         for x in x0..=x1 {
             let dxp = i64::from(x) * ONE + ONE / 2 - i64::from(xh) * 16384;
             let dyp = i64::from(y) * ONE + ONE / 2 - i64::from(yh) * 16384;
-            draw_pixel(st, ram, &prim, x, y, dxp, dyp);
+            let v = prim.eval(dxp, dyp);
+            draw_pixel(st, ram, &prim, x, y, &v);
         }
     }
 }
