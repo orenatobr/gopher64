@@ -29,9 +29,26 @@ pub fn cpu_hash(device: &device::Device) -> u64 {
     mix(hash, cpu.cop0.regs[device::cop0::COP0_COUNT_REG])
 }
 
-/// Prints the hash every tenth video frame.
+/// FNV-1a over the RSP memory (DMEM and IMEM) and its status registers. This covers what the
+/// RSP microcode produced, including the output of the vector unit.
+pub fn rsp_hash(device: &device::Device) -> u64 {
+    let hash = device.rsp.mem.iter().fold(FNV_OFFSET, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(FNV_PRIME)
+    });
+    device
+        .rsp
+        .regs
+        .iter()
+        .fold(hash, |h, r| mix(h, u64::from(*r)))
+}
+
+/// Prints the hashes every tenth video frame.
 pub fn report(device: &device::Device, frame: u64) {
     if frame.is_multiple_of(10) {
-        println!("state-hash frame={frame} cpu={:016x}", cpu_hash(device));
+        println!(
+            "state-hash frame={frame} cpu={:016x} rsp={:016x}",
+            cpu_hash(device),
+            rsp_hash(device)
+        );
     }
 }
