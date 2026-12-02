@@ -18,9 +18,9 @@ desktop to the upstream project.
 
 | Main menu | Game list |
 | --- | --- |
-| ![Main menu](docs/screenshots/main-menu.png) | ![Game list](docs/screenshots/game-list.png) |
+| ![Main menu](docs/screenshots/main-menu.jpg) | ![Game list](docs/screenshots/game-list.jpg) |
 | **Settings** | **Pause menu** |
-| ![Settings](docs/screenshots/settings.png) | ![Pause menu](docs/screenshots/pause-menu.png) |
+| ![Settings](docs/screenshots/settings.jpg) | ![Pause menu](docs/screenshots/pause-menu.jpg) |
 
 These are rendered by the host tests from the same code the Wii U runs (`GUI_DUMP_DIR`), not photos of a console.
 
