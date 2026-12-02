@@ -283,7 +283,9 @@ fn walk_triangle(st: &State, ram: &mut Rdram, p: &Prim, flip: bool, edges: &Edge
         };
         let (left, right) = if flip { (xh_s, xl_s) } else { (xl_s, xh_s) };
         let x0 = ((left - ONE / 2 + ONE - 1) >> 16).max(i64::from(sc.xh));
-        let x1 = (((right - ONE / 2 + ONE - 1) >> 16) - 1).min(i64::from(sc.x_last));
+        let x1 = (((right - ONE / 2 + ONE - 1) >> 16) - 1)
+            .min(i64::from(sc.x_last))
+            .min(i64::from(p.target.width) - 1);
         for px in x0..=x1 {
             let xs = px * ONE + ONE / 2;
             draw_pixel(st, ram, p, px as i32, y, xs - xh0, dyh);
@@ -315,11 +317,13 @@ pub fn texture_rectangle(st: &mut State, ram: &mut Rdram, w: &[u32], flip: bool)
 
     // Pixel box: inclusive lower-right edge in copy and fill modes, exclusive otherwise.
     let x0 = (xh >> 2).max(sc.xh);
+    let last_col = (st.color_image[0] & 0x3FF) as i32;
     let x1 = if inclusive {
         (xl >> 2).min(sc.xl)
     } else {
         ((xl >> 2) - 1).min(sc.x_last)
-    };
+    }
+    .min(last_col);
     let y0 = (yh >> 2).max(sc.yh);
     let y1 = if inclusive {
         (yl >> 2).min(sc.y_last)
@@ -399,7 +403,7 @@ pub fn fill_rectangle(st: &State, ram: &mut Rdram, w1: u32, w2: u32) {
     let xh = ((w2 >> 12) & 0xFFF) as i32 >> 2;
     let yh = (w2 & 0xFFF) as i32 >> 2;
     let x0 = xh.max(sc.xh);
-    let x1 = xl.min(sc.xl);
+    let x1 = xl.min(sc.xl).min((st.color_image[0] & 0x3FF) as i32);
     let y0 = yh.max(sc.yh);
     let y1 = yl.min(sc.y_last);
     if x1 < x0 || y1 < y0 {

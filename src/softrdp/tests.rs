@@ -646,3 +646,39 @@ fn blender_runs_only_with_force_blend() {
     assert_eq!(p >> 24, 128, "red channel");
     assert_eq!((p >> 8) & 0xFF, 127, "blue channel");
 }
+
+#[test]
+fn fill_stops_at_the_colour_image_width() {
+    // A 320-wide buffer with a scissor 640 wide: the fill must not wrap into the next row.
+    let mut h = Harness::new();
+    let list = cat(&[
+        &color_image_32(),
+        &set_other_modes_fill(),
+        &[(0x2D << 24), ((640 * 4) << 12) | (240 * 4)],
+        &set_fill_color(0xFFFF_FFFF),
+        &fill_rect(0, 0, 399, 0),
+        &sync_full(),
+    ]);
+    h.submit(LIST_ADDR, &list, 0);
+    assert_eq!(pixel32(&mut h, 319, 0), 0xFFFF_FFFF);
+    assert_eq!(pixel32(&mut h, 0, 1), 0, "no wrap into the next row");
+}
+
+#[test]
+fn triangle_stops_at_the_colour_image_width() {
+    let mut h = Harness::new();
+    let mut tri = rect_triangle(0x08);
+    tri[4] = 400 << 16; // xh = 400 px, past the 320-pixel buffer
+    let list = cat(&[
+        &color_image_32(),
+        &other_modes_1cycle(0),
+        &scissor_words(),
+        &set_prim(0xFFFF_FFFF),
+        &combine_prim(),
+        &tri,
+        &sync_full(),
+    ]);
+    h.submit(LIST_ADDR, &list, 0);
+    assert_eq!(pixel32(&mut h, 319, 2), 0xFFFF_FFFF);
+    assert_eq!(pixel32(&mut h, 0, 3), 0, "no wrap into the next row");
+}
