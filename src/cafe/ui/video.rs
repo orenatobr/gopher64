@@ -73,11 +73,32 @@ fn fps_label(show: bool) -> Option<String> {
     (show && !fps.label.is_empty()).then(|| fps.label.clone())
 }
 
+/// Writes the frame as a binary PPM on the SD card every 20th presented frame (state-hash builds
+/// only), so the picture can be inspected from the host.
+#[cfg(feature = "state-hash")]
+fn dump_frame(frame: &crate::softrdp::Frame) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    if n % 20 != 0 || frame.width == 0 {
+        return;
+    }
+    let mut out = format!("P6\n{} {}\n255\n", frame.width, frame.height).into_bytes();
+    for p in &frame.pixels {
+        out.extend_from_slice(&[(p >> 24) as u8, (p >> 16) as u8, (p >> 8) as u8]);
+    }
+    let _ = std::fs::write(format!("{}/frame-{n:05}.ppm", ui::SD_ROOT), out);
+}
+
 pub fn update_screen() {
     let settings = cafe::menu::settings();
     let overlay =
         fps_label(settings.show_fps).map(|label| cafe::menu::with(|m| m.gui.badge(&label)));
-    with_rdp(|rdp| cafe::display::present_game(rdp.frame(), settings.scaling, overlay.as_ref()));
+    with_rdp(|rdp| {
+        #[cfg(feature = "state-hash")]
+        dump_frame(rdp.frame());
+        cafe::display::present_game(rdp.frame(), settings.scaling, overlay.as_ref())
+    });
 }
 
 pub fn render_frame() {
