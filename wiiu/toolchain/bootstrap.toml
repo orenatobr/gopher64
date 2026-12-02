@@ -4,8 +4,9 @@ change-id = 162423
 download-ci-llvm = true
 
 [build]
-# The host is listed too: build scripts and proc macros run on it and need its std.
-target = ["aarch64-unknown-linux-gnu", "powerpc-nintendo-cafe"]
+# The host is listed too: build scripts and proc macros run on it and need its std. The Dockerfile
+# replaces @HOST@ with the triple of the machine running the build (aarch64 or x86_64 Linux).
+target = ["@HOST@", "powerpc-nintendo-cafe"]
 docs = false
 extended = false
 tools = []

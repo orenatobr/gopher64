@@ -29,4 +29,6 @@ RUN git config user.email "build@example.invalid" && git config user.name "build
     && git commit -a -m "build: pin backtrace, disable crbits" -m "Local patches for the Docker toolchain image."
 
 COPY bootstrap.toml bootstrap.toml
-RUN python3 x.py build --stage 1 library
+RUN sed -i "s/@HOST@/$(uname -m)-unknown-linux-gnu/" bootstrap.toml \
+    && grep -q -- 'unknown-linux-gnu' bootstrap.toml \
+    && python3 x.py build --stage 1 library
