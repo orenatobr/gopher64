@@ -682,3 +682,42 @@ fn triangle_stops_at_the_colour_image_width() {
     assert_eq!(pixel32(&mut h, 319, 2), 0xFFFF_FFFF);
     assert_eq!(pixel32(&mut h, 0, 3), 0, "no wrap into the next row");
 }
+
+/// A flat rectangle-shaped triangle between two x positions given in 16.16 pixels.
+fn tri_between(left: u32, right: u32) -> Vec<u32> {
+    vec![(0x08 << 24) | 40, (8 << 16) | 8, left, 0, right, 0, left, 0]
+}
+
+/// Draws `tri` in the primitive colour and returns whether pixel (`x`, 5) was written.
+fn covers(tri: &[u32], x: u32) -> bool {
+    let mut h = Harness::new();
+    let list = cat(&[
+        &color_image_32(),
+        &other_modes_1cycle(0),
+        &scissor_words(),
+        &set_prim(0x1122_33FF),
+        &combine_prim(),
+        tri,
+        &sync_full(),
+    ]);
+    assert!(h.submit(LIST_ADDR, &list, 0) > 0);
+    pixel32(&mut h, x, 5) == 0x1122_33FF
+}
+
+#[test]
+fn coverage_draws_a_pixel_when_any_sample_is_inside() {
+    // The 8 samples across pixel 2 sit at 2 + (2n + 1) / 16, the last one at 2.9375.
+    // An edge at 2.90 leaves it inside, although the pixel centre (2.5) is outside.
+    assert!(covers(&tri_between(0x2_E666, 12 << 16), 2));
+    // An edge at 2.97 is past every sample of the pixel.
+    assert!(!covers(&tri_between(0x2_F851, 12 << 16), 2));
+    // Same on the right edge: pixel 11 is hit by an edge at 11.10 (first sample at 11.0625).
+    assert!(covers(&tri_between(2 << 16, 0xB_199A), 11));
+    assert!(!covers(&tri_between(2 << 16, 0xB_0666), 11));
+}
+
+#[test]
+fn coverage_ignores_a_sliver_narrower_than_the_sample_spacing() {
+    // 0.05 px wide at x = 2.0: no sample (first at 2.0625) falls inside it.
+    assert!(!covers(&tri_between(2 << 16, 0x2_0CCC), 2));
+}

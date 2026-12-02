@@ -12,6 +12,8 @@ use super::state::State;
 
 /// 16.16 fixed point one.
 const ONE: i64 = 65536;
+/// Half the spacing of the 8 coverage samples across a pixel, in 16.16 pixels.
+const SAMPLE: i64 = ONE / 16;
 
 /// `base + (dx * dX + dy * dY) / 65536` with `dX`, `dY` the offsets from the anchor in 16.16 pixels.
 #[derive(Clone, Copy, Default)]
@@ -327,21 +329,39 @@ fn walk_triangle(st: &State, ram: &mut Rdram, p: &Prim, flip: bool, edges: &Edge
         if sc.field && (y & 1) != i32::from(sc.keep_odd) {
             continue;
         }
-        let ys = i64::from(y) * ONE + ONE / 2;
-        if ys < yh16 || ys >= yl16 {
+        // Coverage like the RDP: 4 sub-scanlines per pixel row, 8 sample positions across a pixel.
+        // A pixel is drawn if any sample falls inside, so two triangles sharing an edge leave no
+        // gap, while a sliver narrower than a sample spacing still draws nothing.
+        let mut first = i64::MAX;
+        let mut last = i64::MIN;
+        for k in 0..4 {
+            let ys = i64::from(y) * ONE + (2 * k + 1) * ONE / 8;
+            if ys < yh16 || ys >= yl16 {
+                continue;
+            }
+            let dyh = ys - yh16;
+            let xh_s = edges.xh + ((edges.dxhdy * dyh) >> 16);
+            let xm_s = edges.xm + ((edges.dxmdy * dyh) >> 16);
+            let xl_s = if ys < ym16 {
+                xm_s
+            } else {
+                edges.xl + ((edges.dxldy * (ys - ym16)) >> 16)
+            };
+            let (left, right) = if flip { (xh_s, xl_s) } else { (xl_s, xh_s) };
+            // Sample n sits at (2n + 1) / 16 of a pixel.
+            let n0 = -((SAMPLE - left).div_euclid(2 * SAMPLE));
+            let n1 = -((SAMPLE - right).div_euclid(2 * SAMPLE)) - 1;
+            if n1 >= n0 {
+                first = first.min(n0.div_euclid(8));
+                last = last.max(n1.div_euclid(8));
+            }
+        }
+        if first > last {
             continue;
         }
-        let dyh = ys - yh16;
-        let xh_s = edges.xh + ((edges.dxhdy * dyh) >> 16);
-        let xm_s = edges.xm + ((edges.dxmdy * dyh) >> 16);
-        let xl_s = if ys < ym16 {
-            xm_s
-        } else {
-            edges.xl + ((edges.dxldy * (ys - ym16)) >> 16)
-        };
-        let (left, right) = if flip { (xh_s, xl_s) } else { (xl_s, xh_s) };
-        let x0 = ((left - ONE / 2 + ONE - 1) >> 16).max(i64::from(sc.xh));
-        let x1 = (((right - ONE / 2 + ONE - 1) >> 16) - 1)
+        let dyh = i64::from(y) * ONE + ONE / 2 - yh16;
+        let x0 = first.max(i64::from(sc.xh));
+        let x1 = last
             .min(i64::from(sc.x_last))
             .min(i64::from(p.target.width) - 1);
         // Evaluate the attributes once at the first pixel, then step them in x.
