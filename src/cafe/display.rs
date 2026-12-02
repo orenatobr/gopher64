@@ -276,26 +276,25 @@ pub fn present_game(frame: &Frame, scaling: Scaling, overlay: Option<&Canvas>) {
     let (fw, fh) = (frame.width as usize, frame.height as usize);
     match direct_frame(Screen::Tv) {
         Some(direct) => {
-            // One division per column and per row, not per pixel: the Wii U CPU divides slowly and
-            // there are 921,600 pixels on the TV every frame.
-            let cols: Vec<u32> = (0..out_w).map(|x| (x * fw / out_w) as u32).collect();
-            let black = direct.pixel(BLACK);
-            for y in 0..TV_HEIGHT {
-                // SAFETY: row `y` of the 1280x720 frame holds TV_WIDTH words at `y * pitch`.
-                let row = unsafe {
-                    std::slice::from_raw_parts_mut(direct.dest.add(y * direct.pitch), TV_WIDTH)
-                };
-                if y >= y0 && y < y0 + out_h {
-                    let src = &frame.pixels[((y - y0) * fh / out_h) * fw..][..fw];
-                    row[..x0].fill(black);
-                    for (dst, col) in row[x0..x0 + out_w].iter_mut().zip(&cols) {
-                        *dst = direct.pixel(src[*col as usize]);
-                    }
-                    row[x0 + out_w..].fill(black);
-                } else {
-                    row.fill(black);
-                }
-            }
+            // SAFETY: the direct frame holds TV_HEIGHT rows of `pitch` words, with TV_WIDTH shown.
+            let screen = unsafe {
+                std::slice::from_raw_parts_mut(
+                    direct.dest,
+                    direct.pitch * (TV_HEIGHT - 1) + TV_WIDTH,
+                )
+            };
+            crate::gui::blit::scale_into(
+                screen,
+                direct.pitch,
+                TV_WIDTH,
+                TV_HEIGHT,
+                &frame.pixels,
+                fw,
+                fh,
+                (x0, y0, out_w, out_h),
+                BLACK,
+                |pixel| direct.pixel(pixel),
+            );
             if let Some(overlay) = overlay {
                 for y in 0..overlay.height {
                     for x in 0..overlay.width {
