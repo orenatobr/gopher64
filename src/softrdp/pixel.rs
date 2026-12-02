@@ -43,22 +43,29 @@ fn alpha_source(sel: u32, comb: [i32; 4], i: &Inputs) -> i32 {
     }
 }
 
-/// RGB C selector: alpha of the source, plus the LOD fractions and K5.
-fn rgb_c_source(sel: u32, comb: [i32; 4], i: &Inputs) -> i32 {
+/// RGB C selector, the multiplier. Codes 0 to 5 pick a colour channel by channel, 7 to 12 broadcast
+/// the alpha of a source, 13 and 14 are the LOD fractions. KEY_SCALE (6) and K5 (15) are not modelled.
+fn rgb_c_source(sel: u32, comb: [i32; 4], i: &Inputs) -> [i32; 4] {
     match sel {
-        6 => i.lod_frac,
-        7 => i.prim_lod,
-        0..=5 => alpha_source(sel, comb, i),
-        _ => 0,
+        0..=5 => rgb_source(sel, comb, i),
+        7 => [comb[3]; 4],
+        8 => [i.tex0[3]; 4],
+        9 => [i.tex1[3]; 4],
+        10 => [i.prim[3]; 4],
+        11 => [i.shade[3]; 4],
+        12 => [i.env[3]; 4],
+        13 => [i.lod_frac; 4],
+        14 => [i.prim_lod; 4],
+        _ => [0; 4],
     }
 }
 
-/// Alpha C selector: LOD fractions and the sources' alpha.
+/// Alpha C selector: LOD fraction, the alpha of a source, or the primitive LOD fraction.
 fn alpha_c_source(sel: u32, comb: [i32; 4], i: &Inputs) -> i32 {
     match sel {
         0 => i.lod_frac,
-        3 => i.prim_lod,
-        1 | 2 | 4 | 5 => alpha_source(sel, comb, i),
+        1..=5 => alpha_source(sel, comb, i),
+        6 => i.prim_lod,
         _ => 0,
     }
 }
@@ -113,7 +120,7 @@ pub fn combine(st: &State, inputs: &Inputs, cycles: usize) -> [i32; 4] {
         let d = rgb_source(rd, comb, inputs);
         let mut out = [0i32; 4];
         for ch in 0..3 {
-            out[ch] = mix(a[ch], b[ch], rc, d[ch]);
+            out[ch] = mix(a[ch], b[ch], rc[ch], d[ch]);
         }
         out[3] = mix(aa, ab, ac, ad);
         comb = out;
@@ -319,7 +326,7 @@ mod tests {
         // Alpha: A = ONE, B = zero, C = shade alpha, D = zero.
         let st = State {
             combine: [
-                (4 << 20) | (4 << 15) | (6 << 12) | (4 << 9),
+                (4 << 20) | (11 << 15) | (6 << 12) | (4 << 9),
                 (7 << 15) | (7 << 9),
             ],
             ..State::default()
@@ -330,6 +337,45 @@ mod tests {
         };
         let out = combine(&st, &inputs, 1);
         assert_eq!(&out[..3], &[10, 20, 30]);
+    }
+
+    #[test]
+    fn combine_multiplies_texel_by_shade_per_channel() {
+        // The common lit texture: (TEXEL0 - 0) * SHADE + 0. The multiplier is the shade COLOUR
+        // (C select 4), channel by channel, not its alpha.
+        let st = State {
+            combine: [
+                (1 << 20) | (4 << 15) | (6 << 12) | (4 << 9),
+                (7 << 15) | (7 << 9),
+            ],
+            ..State::default()
+        };
+        let inputs = Inputs {
+            tex0: [200, 100, 255, 255],
+            shade: [128, 255, 0, 255],
+            ..Inputs::default()
+        };
+        let out = combine(&st, &inputs, 1);
+        assert_eq!(&out[..3], &[101, 100, 0]);
+    }
+
+    #[test]
+    fn combine_alpha_selectors_in_the_colour_multiplier() {
+        // C select 8 is TEXEL0 alpha: (PRIM - 0) * TEXEL0_ALPHA gives PRIM scaled by about one half.
+        let st = State {
+            combine: [
+                (3 << 20) | (8 << 15) | (6 << 12) | (4 << 9),
+                (7 << 15) | (7 << 9),
+            ],
+            ..State::default()
+        };
+        let inputs = Inputs {
+            tex0: [0, 0, 0, 128],
+            prim: [200, 100, 50, 255],
+            ..Inputs::default()
+        };
+        let out = combine(&st, &inputs, 1);
+        assert_eq!(&out[..3], &[101, 50, 25]);
     }
 
     #[test]

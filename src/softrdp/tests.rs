@@ -327,7 +327,7 @@ fn other_modes_1cycle(low: u32) -> [u32; 2] {
 /// Combiner that outputs the primitive colour unchanged (RGB and alpha).
 fn combine_prim() -> [u32; 2] {
     // RGB: (PRIM - 0) * PRIM_ALPHA + 0. Alpha: (0 - 0) * 0 + PRIM_ALPHA (alpha D takes PRIM).
-    [(0x3C << 24) | (3 << 20) | (3 << 15), 3 << 9]
+    [(0x3C << 24) | (3 << 20) | (10 << 15), 3 << 9]
 }
 
 /// Combiner that outputs PRIM exactly (rgb and alpha), through the D inputs.
@@ -402,7 +402,7 @@ fn shaded_triangle_interpolates_the_vertex_colour() {
     ];
     let tri = rect_triangle(0x0C);
     let combine = [
-        (0x3C << 24) | (4 << 20) | (4 << 15) | (4 << 12) | (4 << 9),
+        (0x3C << 24) | (4 << 20) | (11 << 15) | (4 << 12) | (4 << 9),
         (7 << 15) | (7 << 9),
     ];
     let list = cat(&[
@@ -432,7 +432,7 @@ fn textured_triangle_samples_the_tile() {
     tex[1] = 0x0001_0000;
     // Cycle 0: colour = TEX0 colour, alpha = TEX0 alpha.
     let combine = [
-        (0x3C << 24) | (1 << 20) | (1 << 15) | (1 << 12) | (1 << 9),
+        (0x3C << 24) | (1 << 20) | (8 << 15) | (1 << 12) | (1 << 9),
         0,
     ];
     let list = cat(&[
@@ -554,7 +554,7 @@ fn shaded_gradient_rises_left_to_right_and_dumps_a_scene() {
         0,
     ];
     let combine = [
-        (0x3C << 24) | (4 << 20) | (4 << 15) | (4 << 12) | (4 << 9),
+        (0x3C << 24) | (4 << 20) | (11 << 15) | (4 << 12) | (4 << 9),
         (7 << 15) | (7 << 9),
     ];
     // A second, flat, Z-less triangle lower down the screen, to see two primitives in one dump.
