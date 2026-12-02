@@ -10,7 +10,7 @@
 /// Most frames skipped in a row.
 pub const MAX_RUN: u32 = 3;
 /// A frame longer than this (microseconds) is a pause or a load, not slowness, and resets the total.
-const PAUSE_US: u32 = 500_000;
+const PAUSE_US: u32 = 2_000_000;
 
 pub struct FrameSkip {
     period_us: i64,
@@ -94,7 +94,7 @@ mod tests {
         for _ in 0..10 {
             control.next(60_000);
         }
-        assert!(!control.next(2_000_000));
+        assert!(!control.next(5_000_000));
         // After the pause the emulator is back on time and nothing is skipped.
         assert!(!control.next(15_000));
     }
