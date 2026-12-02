@@ -221,7 +221,12 @@ pub fn triangle(st: &mut State, ram: &mut Rdram, op: u32, w: &[u32]) {
     let tile = ((w[0] >> 16) & 7) as usize;
     let edges = Edges {
         yl: sext14(w[0]),
-        ym: sext14(w[1] >> 16),
+        // parallel-rdp: a YM above the first sub-scanline is never reached, so the lower edge
+        // is never walked and the middle edge (XM) runs the whole triangle.
+        ym: match sext14(w[1] >> 16) {
+            ym if ym < (sext14(w[1]) & !3) => 0x7_FFFF,
+            ym => ym,
+        },
         yh: sext14(w[1]),
         xl: i64::from(w[2] as i32),
         dxldy: i64::from(w[3] as i32),

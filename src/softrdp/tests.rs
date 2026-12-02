@@ -579,3 +579,26 @@ fn shaded_gradient_rises_left_to_right_and_dumps_a_scene() {
     assert_eq!(pixel32(&mut h, 5, 20), 0x2060_A0FF, "flat triangle below");
     dump("shaded_gradient_scene", &fb_frame(&mut h));
 }
+
+#[test]
+fn ym_above_yh_walks_only_the_middle_edge() {
+    // Lower edge drifts 1 px per row if it were walked; with YM above YH it must not be.
+    let mut h = Harness::new();
+    let mut tri = rect_triangle(0x08);
+    tri[1] = 8; // ym = 0 (above yh = 8)
+    tri[3] = 0x1_0000; // dxldy = 1 px per row
+    let list = cat(&[
+        &color_image_32(),
+        &other_modes_1cycle(0),
+        &scissor_words(),
+        &set_prim(0xFFFF_FFFF),
+        &combine_prim(),
+        &tri,
+        &sync_full(),
+    ]);
+    h.submit(LIST_ADDR, &list, 0);
+    assert_eq!(pixel32(&mut h, 2, 5), 0xFFFF_FFFF);
+    assert_eq!(pixel32(&mut h, 5, 5), 0xFFFF_FFFF);
+    assert_eq!(pixel32(&mut h, 11, 5), 0xFFFF_FFFF);
+    assert_eq!(pixel32(&mut h, 12, 5), 0);
+}
