@@ -58,6 +58,7 @@ fn run() -> std::io::Result<()> {
     while platform::running() {
         let action = menu::with(|m| {
             let (navs, _) = m.poll();
+            let active = !navs.is_empty();
             let mut result = Action::None;
             for nav in navs {
                 let action = m.gui.handle(nav);
@@ -66,7 +67,7 @@ fn run() -> std::io::Result<()> {
                     break;
                 }
             }
-            m.present();
+            m.present(active);
             result
         });
         match action {

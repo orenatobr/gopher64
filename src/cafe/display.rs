@@ -55,6 +55,10 @@ struct DirectFrame {
 impl DirectFrame {
     #[inline]
     fn pixel(&self, rgba: u32) -> u32 {
+        // The console stores RGBA in the order the frame already has, which is the usual case.
+        if self.order == [0, 1, 2, 3] {
+            return rgba;
+        }
         let src = [
             (rgba >> 24) as u8,
             (rgba >> 16) as u8,
@@ -272,21 +276,24 @@ pub fn present_game(frame: &Frame, scaling: Scaling, overlay: Option<&Canvas>) {
     let (fw, fh) = (frame.width as usize, frame.height as usize);
     match direct_frame(Screen::Tv) {
         Some(direct) => {
+            // One division per column and per row, not per pixel: the Wii U CPU divides slowly and
+            // there are 921,600 pixels on the TV every frame.
+            let cols: Vec<u32> = (0..out_w).map(|x| (x * fw / out_w) as u32).collect();
+            let black = direct.pixel(BLACK);
             for y in 0..TV_HEIGHT {
-                for x in 0..TV_WIDTH {
-                    let inside = (y0..y0 + out_h).contains(&y) && (x0..x0 + out_w).contains(&x);
-                    let rgba = if inside {
-                        frame.pixels[((y - y0) * fh / out_h) * fw + (x - x0) * fw / out_w]
-                    } else {
-                        BLACK
-                    };
-                    // SAFETY: y < 720 and x < 1280 stay inside the frame.
-                    unsafe {
-                        direct
-                            .dest
-                            .add(y * direct.pitch + x)
-                            .write(direct.pixel(rgba))
-                    };
+                // SAFETY: row `y` of the 1280x720 frame holds TV_WIDTH words at `y * pitch`.
+                let row = unsafe {
+                    std::slice::from_raw_parts_mut(direct.dest.add(y * direct.pitch), TV_WIDTH)
+                };
+                if y >= y0 && y < y0 + out_h {
+                    let src = &frame.pixels[((y - y0) * fh / out_h) * fw..][..fw];
+                    row[..x0].fill(black);
+                    for (dst, col) in row[x0..x0 + out_w].iter_mut().zip(&cols) {
+                        *dst = direct.pixel(src[*col as usize]);
+                    }
+                    row[x0 + out_w..].fill(black);
+                } else {
+                    row.fill(black);
                 }
             }
             if let Some(overlay) = overlay {
