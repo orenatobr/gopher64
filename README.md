@@ -10,9 +10,11 @@ a software renderer and a new menu. The upstream README is kept in
 [docs/UPSTREAM_README.md](docs/UPSTREAM_README.md). Please report emulation bugs that also happen on
 desktop to the upstream project.
 
-> **Status: early.** The core boots on the Wii U target and the launcher works. The software RDP
-> (the part that draws the picture) is under development, and speed on real hardware has not been
-> measured yet. Do not expect playable games from this release. See [Status](#status).
+> **Status: early.** The core boots on the Wii U target, the launcher works, and the software RDP
+> draws the Banjo-Kazooie intro correctly on the desktop. Two things have not been checked and only
+> you can check them on the console: **speed** (the Wii U CPU is far slower than the machines this
+> emulator is written for, so expect slowdowns or no playable speed) and **audio** (the AX output
+> starts without errors but has never been listened to). See [Status](#status).
 
 ## Screens
 
@@ -103,7 +105,7 @@ to drive the menu without a controller.
 | --- | --- |
 | Core (CPU, FPU, RSP with scalar vector unit, memory, savestates) | Builds and boots on the Wii U target. CPU state matches the desktop build frame for frame (checked on Banjo-Kazooie with the `state-hash` feature, 50 frames) |
 | Launcher, settings, pause menu | Working, tested on the host and in Cemu |
-| Video | Software RDP in progress |
+| Video | Software RDP renders the Banjo-Kazooie intro with lit, textured characters (checked on the desktop at full speed). Not modelled yet: anti-aliasing coverage, dither, mip-map LOD, YUV, noise, key and fog accuracy. Other games are untested |
 | Audio | Output through AX. Starts and runs in Cemu; sound quality not listened to yet |
 | Controller | GamePad only |
 | Netplay, RetroAchievements, USB, Game Boy cart | Not available on the Wii U |
