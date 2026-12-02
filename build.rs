@@ -162,10 +162,15 @@ fn main() {
         println!("cargo:rustc-link-lib=static=clang_rt.osx");
     }
 
-    volk_build.flag("-flto=thin");
-    rdp_build.flag("-flto=thin");
-    simd_build.flag("-flto=thin");
-    retroachievements_build.flag("-flto=thin");
+    // Cross language LTO only pays off when rustc does LTO too, which is the release profile.
+    // Debug and test builds would otherwise link C++ bitcode that the host clang and rustc's LLVM
+    // can disagree on (Apple clang fails with "Unsupported stack probing method").
+    if std::env::var("PROFILE").is_ok_and(|profile| profile == "release") {
+        volk_build.flag("-flto=thin");
+        rdp_build.flag("-flto=thin");
+        simd_build.flag("-flto=thin");
+        retroachievements_build.flag("-flto=thin");
+    }
 
     volk_build.compile("volk");
     rdp_build.compile("parallel-rdp");
