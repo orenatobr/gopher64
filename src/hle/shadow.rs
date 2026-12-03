@@ -17,7 +17,7 @@ const TEXTURE_RECTANGLE: u8 = 0x24;
 pub fn rdp_opcodes(rdram: &[u8], family: Family, start: u32) -> Vec<u8> {
     let mut out = Vec::new();
     let mut stats = dl::Stats::default();
-    dl::walk_with(rdram, family, start, &mut stats, &mut |op, _, _| {
+    dl::walk_with(rdram, family, start, &mut stats, &mut |op, _, _, _| {
         match dl::geo(family, op) {
             Some(Geo::SetOtherModeL) | Some(Geo::SetOtherModeH) => out.push(SET_OTHER_MODES),
             Some(_) => {}
@@ -30,6 +30,7 @@ pub fn rdp_opcodes(rdram: &[u8], family: Family, start: u32) -> Vec<u8> {
             }
             None => {}
         }
+        dl::Flow::Continue
     });
     out
 }
