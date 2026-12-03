@@ -33,6 +33,8 @@ struct RealTri {
     /// The 6-bit opcode, which says which blocks follow the edges.
     op: u8,
     shade: Option<[u32; 16]>,
+    /// Every word of the command, for the blocks after the shade block.
+    words: Vec<u32>,
 }
 
 /// What the shadow check keeps between tasks.
@@ -60,6 +62,12 @@ struct Shadow {
     /// Matched shaded triangles whose colour planes agree, and those that do not.
     shade_ok: u64,
     shade_bad: u64,
+    /// Matched textured triangles whose texture planes agree, and those that do not.
+    tex_ok: u64,
+    tex_bad: u64,
+    /// Matched triangles with depth whose depth planes agree, and those that do not.
+    z_ok: u64,
+    z_bad: u64,
     /// Matched triangles whose edge coefficients also agree, and those that do not.
     edges_ok: u64,
     edges_bad: u64,
@@ -124,6 +132,52 @@ fn shade_close(expected: &[u32; 16], real: &[u32; 16], xh_delta: i64) -> bool {
     })
 }
 
+/// Whether two texture blocks agree: S and T within 3 percent of their size or half a texel, W
+/// within 3 percent, slopes within 8 percent (or a small step). Like the shade check it moves the
+/// predicted base to the real top edge first.
+#[cfg(feature = "hle-rsp")]
+fn texture_close(expected: &[u32; 16], real: &[u32; 16], xh_delta: i64) -> bool {
+    // Channel 0 is S, 1 is T (in the first slots), 2 is W (the third channel).
+    let value = |w: &[u32; 16], int_at: usize, frac_at: usize, channel: usize| -> i64 {
+        let (int_word, frac_word) = (w[int_at + channel / 2], w[frac_at + channel / 2]);
+        let (int, frac) = if channel.is_multiple_of(2) {
+            (int_word >> 16, frac_word >> 16)
+        } else {
+            (int_word & 0xFFFF, frac_word & 0xFFFF)
+        };
+        i64::from(((int << 16) | frac) as i32)
+    };
+    // Half a texel in S/T units, with W near 0.5: 2^21 * 0.5 * 0.5.
+    const HALF_TEXEL: i64 = 1 << 19;
+    (0..3).all(|c| {
+        let moved = value(expected, 0, 4, c) + ((value(expected, 2, 6, c) * xh_delta) >> 16);
+        let real_base = value(real, 0, 4, c);
+        let floor = if c == 2 { 1 << 22 } else { HALF_TEXEL };
+        let base_ok = (moved - real_base).abs() <= (real_base.abs() / 33).max(floor);
+        let slope_ok = |int_at: usize, frac_at: usize| {
+            let (a, b) = (
+                value(expected, int_at, frac_at, c),
+                value(real, int_at, frac_at, c),
+            );
+            (a - b).abs() <= (b.abs() / 12).max(floor / 8)
+        };
+        base_ok && slope_ok(2, 6) && slope_ok(10, 14)
+    })
+}
+
+/// Whether two depth blocks (`[base, dx, de, dy]`) agree: the base within 0.5 percent or two
+/// depth units, the slopes within 8 percent or a small step. The base is moved to the real top edge.
+#[cfg(feature = "hle-rsp")]
+fn depth_close(expected: &[u32; 4], real: &[u32], xh_delta: i64) -> bool {
+    const UNIT: i64 = 1 << 21;
+    let v = |w: u32| i64::from(w as i32);
+    let moved = v(expected[0]) + ((v(expected[1]) * xh_delta) >> 16);
+    let base_ok = (moved - v(real[0])).abs() <= (v(real[0]).abs() / 200).max(2 * UNIT);
+    let slope_ok =
+        |i: usize| (v(expected[i]) - v(real[i])).abs() <= (v(real[i]).abs() / 12).max(UNIT / 64);
+    base_ok && slope_ok(1) && slope_ok(2) && slope_ok(3)
+}
+
 /// Matches the predicted triangles with the real ones, in order. Triangles the prediction culls
 /// are skipped, and one it says would be clipped may have become several real ones, so after it the
 /// search for the next match looks a few triangles ahead.
@@ -154,6 +208,9 @@ fn match_triangles(sh: &mut Shadow) {
                 op: want_op,
                 edges,
                 shade,
+                texture,
+                depth,
+                attrs: _,
             } => {
                 if sh.tri_real.is_empty() {
                     break;
@@ -185,6 +242,35 @@ fn match_triangles(sh: &mut Shadow) {
                         sh.edges_bad += u64::from(!edges_good);
                         sh.op_ok += u64::from(op_good);
                         sh.op_bad += u64::from(!op_good);
+                        let tex_good = match (&texture, want_op & 2 != 0) {
+                            (Some(a), true) => {
+                                let off = 8 + if real.op & 4 != 0 { 16 } else { 0 };
+                                let mut b = [0u32; 16];
+                                b.copy_from_slice(&real.words[off..off + 16]);
+                                Some(texture_close(
+                                    a,
+                                    &b,
+                                    i64::from(real.edges[4] as i32) - i64::from(edges[4] as i32),
+                                ))
+                            }
+                            _ => None,
+                        };
+                        if let Some(good) = tex_good {
+                            sh.tex_ok += u64::from(good);
+                            sh.tex_bad += u64::from(!good);
+                        }
+                        if let (Some(a), true) = (&depth, want_op & 1 != 0) {
+                            let off = 8
+                                + if real.op & 4 != 0 { 16 } else { 0 }
+                                + if real.op & 2 != 0 { 16 } else { 0 };
+                            let good = depth_close(
+                                a,
+                                &real.words[off..off + 4],
+                                i64::from(real.edges[4] as i32) - i64::from(edges[4] as i32),
+                            );
+                            sh.z_ok += u64::from(good);
+                            sh.z_bad += u64::from(!good);
+                        }
                         if let Some(good) = shade_good {
                             sh.shade_ok += u64::from(good);
                             sh.shade_bad += u64::from(!good);
@@ -239,6 +325,7 @@ fn check_previous_task(predicted_for_this_task: Option<(Vec<u8>, Vec<gfx::Tri>)>
             edges,
             op,
             shade,
+            words: c.words.clone(),
         });
     }
     match_triangles(sh);
@@ -334,7 +421,7 @@ pub fn scan(device: &crate::device::Device) {
     if *total_tasks % 600 == 0 {
         if let Some(sh) = SHADOW.lock().unwrap().as_ref() {
             eprintln!(
-                "[hle-shadow] tasks={} matched={} mismatches={} | triangles matched={} missed={} extra_real={} clipped={} edges_ok={} edges_bad={} op_ok={} op_bad={} shade_ok={} shade_bad={}",
+                "[hle-shadow] tasks={} matched={} mismatches={} | triangles matched={} missed={} extra_real={} clipped={} edges_ok={} edges_bad={} op_ok={} op_bad={} shade_ok={} shade_bad={} tex_ok={} tex_bad={} z_ok={} z_bad={}",
                 sh.tasks,
                 sh.matched,
                 sh.mismatches,
@@ -347,7 +434,11 @@ pub fn scan(device: &crate::device::Device) {
                 sh.op_ok,
                 sh.op_bad,
                 sh.shade_ok,
-                sh.shade_bad
+                sh.shade_bad,
+                sh.tex_ok,
+                sh.tex_bad,
+                sh.z_ok,
+                sh.z_bad
             );
         }
         for (name, (family, stats, tasks, cut)) in map.iter() {

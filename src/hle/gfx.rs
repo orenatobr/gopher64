@@ -13,6 +13,7 @@ use super::task::Family;
 pub const G_ZBUFFER: u32 = 0x0000_0001;
 pub const G_SHADE: u32 = 0x0000_0004;
 pub const G_LIGHTING: u32 = 0x0002_0000;
+pub const G_TEXTURE_GEN: u32 = 0x0004_0000;
 pub const G_CULL_FRONT: u32 = 0x0000_0200;
 pub const G_CULL_BACK: u32 = 0x0000_0400;
 
@@ -72,6 +73,8 @@ pub struct Vertex {
     pub zraw: f64,
     /// The vertex colour (or normal, when lighting is on), as stored.
     pub color: [u8; 4],
+    /// Texture coordinates as stored (s10.5 texels).
+    pub tc: [i16; 2],
 }
 
 /// Which frustum planes a vertex is outside of, one bit each.
@@ -99,7 +102,25 @@ fn outside_bits(v: &Vertex) -> u32 {
     b
 }
 
+/// Per vertex values behind the texture and depth blocks, in the order of the screen vertices.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Attrs {
+    pub pos: [(f64, f64); 3],
+    /// Texture coordinates times the `G_TEXTURE` scale (s10.5 texels).
+    pub s: [f64; 3],
+    pub t: [f64; 3],
+    /// Clip space w.
+    pub w: [f64; 3],
+    /// Depth after the viewport, 0 to 1023 for the usual one.
+    pub z: [f64; 3],
+    /// The geometry mode when the triangle was sent.
+    pub mode: u32,
+}
+
 /// What a triangle command did.
+// The drawn variant is large on purpose: it carries every block of the command, and the values
+// are short lived, one per triangle of a task.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tri {
     /// Sent to the RDP unclipped: the Y of its vertices in the RDP's s11.2 units, top to bottom.
@@ -113,6 +134,13 @@ pub enum Tri {
         edges: [u32; 8],
         /// The shade block, when the colours are plain vertex colours (lighting is off).
         shade: Option<[u32; 16]>,
+        /// The texture block, when texturing is on and the coordinates are the stored ones (no
+        /// texture generation, which needs the normals).
+        texture: Option<[u32; 16]>,
+        /// The depth block, when the depth buffer is on.
+        depth: Option<[u32; 4]>,
+        /// What the texture and depth blocks are made from, for the check.
+        attrs: Attrs,
     },
     /// Outside the view or facing away: nothing sent.
     Culled,
@@ -131,6 +159,8 @@ pub struct Gfx {
     mode: u32,
     /// Whether `G_TEXTURE` turned texturing on.
     texture_on: bool,
+    /// The S and T scale of `G_TEXTURE` (0xFFFF is about 1.0).
+    texture_scale: [u32; 2],
     vertices: [Vertex; 64],
     /// The word `G_RDPHALF_1` left, which `G_BRANCH_Z` uses as its target.
     rdphalf1: u32,
@@ -149,6 +179,7 @@ impl Default for Gfx {
             vtrans: [640.0, 480.0, 511.0, 0.0],
             mode: 0,
             texture_on: false,
+            texture_scale: [0xFFFF; 2],
             vertices: [Vertex::default(); 64],
             rdphalf1: 0,
             triangles: Vec::new(),
@@ -209,7 +240,10 @@ impl Gfx {
                 }
             }
             Geo::GeometryMode => self.mode = (self.mode & w0 & 0x00FF_FFFF) | w1,
-            Geo::Texture => self.texture_on = (w0 >> 1) & 0x7F != 0,
+            Geo::Texture => {
+                self.texture_on = (w0 >> 1) & 0x7F != 0;
+                self.texture_scale = [w1 >> 16, w1 & 0xFFFF];
+            }
             Geo::Vtx => self.load_vertices(rdram, w0, dl::resolve(segments, w1)),
             Geo::Tri1 => self.triangle(
                 ((w0 >> 17) & 0x7F) as usize,
@@ -288,6 +322,10 @@ impl Gfx {
                 sz: (clip[2] * inv * self.vscale[2] + self.vtrans[2]) / 4.0,
                 zraw: clip[2] * inv * self.vscale[2] + self.vtrans[2],
                 color: rdram_word(rdram, at + 12).to_be_bytes(),
+                tc: [
+                    (rdram_word(rdram, at + 8) >> 16) as u16 as i16,
+                    rdram_word(rdram, at + 8) as u16 as i16,
+                ],
             };
             if let Some(slot) = self.vertices.get_mut(first.wrapping_add(i)) {
                 *slot = v;
@@ -339,6 +377,28 @@ impl Gfx {
             0,
         );
         let (edges, shade) = words.map_or(([0; 8], None), |w| (w.edges, w.shade));
+        let texture = (self.texture_on && self.mode & G_TEXTURE_GEN == 0)
+            .then(|| {
+                let texel = |k: usize| {
+                    [va, vb, vc].map(|v| {
+                        f64::from(v.tc[k]) * f64::from(self.texture_scale[k]) / 65536.0 / 32.0
+                    })
+                };
+                super::setup::texture_block(
+                    [(va.sx, va.sy), (vb.sx, vb.sy), (vc.sx, vc.sy)],
+                    [texel(0), texel(1)],
+                    [va.clip[3], vb.clip[3], vc.clip[3]],
+                )
+            })
+            .flatten();
+        let depth = (self.mode & G_ZBUFFER != 0)
+            .then(|| {
+                super::setup::depth_block(
+                    [(va.sx, va.sy), (vb.sx, vb.sy), (vc.sx, vc.sy)],
+                    [va.zraw, vb.zraw, vc.zraw],
+                )
+            })
+            .flatten();
         let op = 0x08
             | (u8::from(shaded) << 2)
             | (u8::from(self.texture_on) << 1)
@@ -350,6 +410,18 @@ impl Gfx {
             op,
             edges,
             shade,
+            texture,
+            depth,
+            attrs: Attrs {
+                pos: [(va.sx, va.sy), (vb.sx, vb.sy), (vc.sx, vc.sy)],
+                s: [va, vb, vc]
+                    .map(|v| f64::from(v.tc[0]) * f64::from(self.texture_scale[0]) / 65536.0),
+                t: [va, vb, vc]
+                    .map(|v| f64::from(v.tc[1]) * f64::from(self.texture_scale[1]) / 65536.0),
+                w: [va.clip[3], vb.clip[3], vc.clip[3]],
+                z: [va.zraw, vb.zraw, vc.zraw],
+                mode: self.mode,
+            },
         });
     }
 }
