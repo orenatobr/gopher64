@@ -162,6 +162,12 @@ pub struct Gfx {
     texture_on: bool,
     /// The S and T scale of `G_TEXTURE` (0xFFFF is about 1.0).
     texture_scale: [u32; 2],
+    /// The light memory by slot of 24 bytes: colour, and the direction as signed bytes.
+    lights: [([u8; 3], [i8; 3]); 12],
+    /// How many directional lights are on (`G_MW_NUMLIGHT`).
+    num_lights: usize,
+    /// `G_MW_FOG`: the fog multiplier and offset (s16 each).
+    fog: [i16; 2],
     vertices: [Vertex; 64],
     /// The word `G_RDPHALF_1` left, which `G_BRANCH_Z` uses as its target.
     rdphalf1: u32,
@@ -193,6 +199,9 @@ impl Default for Gfx {
             mode: 0,
             texture_on: false,
             texture_scale: [0xFFFF; 2],
+            lights: [([0; 3], [0; 3]); 12],
+            num_lights: 0,
+            fog: [0; 2],
             vertices: [Vertex::default(); 64],
             rdphalf1: 0,
             triangles: Vec::new(),
@@ -253,11 +262,21 @@ impl Gfx {
                     self.model = m;
                 }
             }
-            Geo::MoveMem => {
-                if w0 & 0xFF == 8 {
-                    self.set_viewport(rdram, dl::resolve(segments, w1));
-                }
-            }
+            Geo::MoveMem => match w0 & 0xFF {
+                8 => self.set_viewport(rdram, dl::resolve(segments, w1)),
+                10 => self.set_light(
+                    rdram,
+                    ((w0 >> 8) & 0xFF) as usize * 8,
+                    dl::resolve(segments, w1),
+                ),
+                _ => {}
+            },
+            // Index 2 sets how many lights are on, as n * 24 (the original F3DEX counts differently).
+            Geo::MoveWord => match (w0 >> 16) & 0xFF {
+                2 => self.num_lights = (w1 / 24) as usize,
+                8 => self.fog = [(w1 >> 16) as i16, w1 as i16],
+                _ => {}
+            },
             Geo::SetOtherModeL | Geo::SetOtherModeH => {
                 // The command names a field of the high or low word: `len` bits at `shift`.
                 let len = (w0 & 0xFF) + 1;
@@ -357,6 +376,46 @@ impl Gfx {
         self.vtrans = [h(8), h(10), h(12), h(14)];
     }
 
+    /// `G_MV_LIGHT`: a light, or the ambient colour, goes to the slot its offset names. Lights are
+    /// 24 bytes apart in the microcode's memory, the first two slots being for the look-at vectors.
+    fn set_light(&mut self, rdram: &[u8], offset: usize, address: u32) {
+        let slot = offset / 24;
+        let color = rdram_word(rdram, address).to_be_bytes();
+        let dir = rdram_word(rdram, address.wrapping_add(8)).to_be_bytes();
+        if let Some(l) = self.lights.get_mut(slot) {
+            *l = (
+                [color[0], color[1], color[2]],
+                [dir[0] as i8, dir[1] as i8, dir[2] as i8],
+            );
+        }
+    }
+
+    /// The colour a vertex gets with lighting on: the ambient colour plus each light's colour times
+    fn lit_color(&self, normal: [u8; 4]) -> [u8; 4] {
+        let n = [normal[0], normal[1], normal[2]].map(|b| f64::from(b as i8) / 127.0);
+        let view: [f64; 3] = std::array::from_fn(|k| (0..3).map(|j| n[j] * self.model[j][k]).sum());
+        // The microcode renormalises the transformed normal, so a scaled matrix does not dim it.
+        let length = view.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let view = if length > 0.0 {
+            view.map(|v| v / length)
+        } else {
+            view
+        };
+        // The ambient colour comes after the last light.
+        let mut rgb = self.lights[(self.num_lights + 2).min(11)].0.map(f64::from);
+        for i in 1..=self.num_lights.min(7) {
+            let (color, dir) = self.lights[i + 1];
+            let dot: f64 = (0..3).map(|k| view[k] * f64::from(dir[k]) / 127.0).sum();
+            if dot > 0.0 {
+                for (c, l) in rgb.iter_mut().zip(color) {
+                    *c += f64::from(l) * dot;
+                }
+            }
+        }
+        let byte = |v: f64| v.round().clamp(0.0, 255.0) as u8;
+        [byte(rgb[0]), byte(rgb[1]), byte(rgb[2]), normal[3]]
+    }
+
     fn load_vertices(&mut self, rdram: &[u8], w0: u32, address: u32) {
         let n = ((w0 >> 12) & 0xFF) as usize;
         let first = (((w0 >> 1) & 0x7F) as usize).wrapping_sub(n);
@@ -384,7 +443,21 @@ impl Gfx {
                 sy: (-clip[1] * inv * self.vscale[1] + self.vtrans[1]) / 4.0,
                 sz: (clip[2] * inv * self.vscale[2] + self.vtrans[2]) / 4.0,
                 zraw: clip[2] * inv * self.vscale[2] + self.vtrans[2],
-                color: rdram_word(rdram, at + 12).to_be_bytes(),
+                color: {
+                    let mut c = if self.mode & G_LIGHTING != 0 {
+                        self.lit_color(rdram_word(rdram, at + 12).to_be_bytes())
+                    } else {
+                        rdram_word(rdram, at + 12).to_be_bytes()
+                    };
+                    // With fog on, the alpha is the fog factor: the depth in -1 to 1 times the
+                    // multiplier plus the offset, clamped to a byte.
+                    if self.mode & G_FOG != 0 {
+                        let ndc_z = clip[2] * inv;
+                        let fog = ndc_z * f64::from(self.fog[0]) + f64::from(self.fog[1]);
+                        c[3] = fog.round().clamp(0.0, 255.0) as u8;
+                    }
+                    c
+                },
                 tc: [
                     (rdram_word(rdram, at + 8) >> 16) as u16 as i16,
                     rdram_word(rdram, at + 8) as u16 as i16,
@@ -429,21 +502,23 @@ impl Gfx {
             self.unsupported.clipped += 1;
             return;
         }
-        self.unsupported.lit += u32::from(self.mode & G_SHADE != 0 && self.mode & G_LIGHTING != 0);
         self.unsupported.texgen += u32::from(self.texture_on && self.mode & G_TEXTURE_GEN != 0);
-        self.unsupported.fog += u32::from(self.mode & G_FOG != 0);
         let mut ys = [va.sy, vb.sy, vc.sy].map(super::setup::quant);
         ys.sort_unstable();
         let shaded = self.mode & G_SHADE != 0;
-        // With lighting on the colour bytes are a normal, which needs the lights: not done yet.
-        let colors = (shaded && self.mode & G_LIGHTING == 0)
-            .then(|| [va, vb, vc].map(|v| v.color.map(f64::from)));
+        // With lighting on the colour was worked out from the normal when the vertex was loaded.
+        let colors = shaded.then(|| [va, vb, vc].map(|v| v.color.map(f64::from)));
         let words = super::setup::triangle_words(
             [(va.sx, va.sy), (vb.sx, vb.sy), (vc.sx, vc.sy)],
             colors,
             0,
         );
-        let (edges, shade) = words.map_or(([0; 8], None), |w| (w.edges, w.shade));
+        // A triangle with no height is not drawn by the RDP, so there is nothing to send.
+        let Some(words) = words else {
+            self.triangles.push(Tri::Culled);
+            return;
+        };
+        let (edges, shade) = (words.edges, words.shade);
         let texture = (self.texture_on && self.mode & G_TEXTURE_GEN == 0)
             .then(|| {
                 let texel = |k: usize| {
@@ -504,7 +579,7 @@ impl Gfx {
             {
                 self.unsupported.other += 1;
             }
-        } else if edges != [0; 8] {
+        } else {
             let mut head = edges;
             head[0] = (head[0] & 0x00FF_FFFF)
                 | ((0xC0 | u32::from(op)) << 24)
@@ -731,6 +806,102 @@ mod tests {
             gfx.rdp_words,
             vec![vec![0xE400_0001, 2, 0xAAAA_0001, 0xBBBB_0002]]
         );
+    }
+
+    /// A RAM image with one light, one vertex and nothing else, and a `Gfx` that has loaded the
+    /// light, the light count, the geometry mode, and then the vertex.
+    fn lit_vertex(normal: [u8; 4], mode: u32, z: i16, fog: Option<(i16, i16)>) -> Vertex {
+        let mut ram = vec![0u8; 0x400];
+        // Light 1 at 0x100: red, pointing along +z. The ambient colour at 0x140.
+        put(&mut ram, 0x100, 0xFF00_0000);
+        put(&mut ram, 0x108, 0x0000_7F00);
+        put(&mut ram, 0x140, 0x0A14_1E00);
+        // The vertex at 0x200: x = 0, y = 0, z, flag 0, no texture, then the normal bytes.
+        put(&mut ram, 0x200, 0);
+        put(&mut ram, 0x204, u32::from(z as u16) << 16);
+        put(&mut ram, 0x20C, u32::from_be_bytes(normal));
+        let mut gfx = Gfx::default();
+        let none = [0u32; 16];
+        // One light: G_MW_NUMLIGHT (index 2) is n * 24.
+        gfx.command(&ram, 0xDB, 0xDB02_0000, 24, &none);
+        // G_MV_LIGHT at slot 2 (offset 48) and the ambient colour at slot 3 (offset 72).
+        gfx.command(&ram, 0xDC, (0xDC << 24) | (6 << 8) | 10, 0x100, &none);
+        gfx.command(&ram, 0xDC, (0xDC << 24) | (9 << 8) | 10, 0x140, &none);
+        if let Some((fm, fo)) = fog {
+            gfx.command(
+                &ram,
+                0xDB,
+                0xDB08_0000,
+                (u32::from(fm as u16) << 16) | u32::from(fo as u16),
+                &none,
+            );
+        }
+        gfx.command(&ram, 0xD9, 0xD9FF_FFFF, mode, &none);
+        gfx.command(&ram, 0x01, (1 << 12) | (1 << 1), 0x200, &none);
+        gfx.vertices[0]
+    }
+
+    #[test]
+    fn a_vertex_facing_the_light_is_lit_and_one_facing_away_gets_only_the_ambient() {
+        // The normal (0, 0, 127) faces the light direction (0, 0, 127): full red on top of the
+        // ambient colour (10, 20, 30), clamped to a byte. The alpha is the normal's fourth byte.
+        let facing = lit_vertex([0, 0, 127, 200], G_LIGHTING, 0, None);
+        assert_eq!(facing.color, [255, 20, 30, 200]);
+        // The opposite normal gets no light, only the ambient.
+        let away = lit_vertex([0, 0, 0x81, 200], G_LIGHTING, 0, None);
+        assert_eq!(away.color, [10, 20, 30, 200]);
+    }
+
+    #[test]
+    fn a_scaled_matrix_does_not_dim_the_light() {
+        // The microcode renormalises the transformed normal.
+        let mut ram = vec![0u8; 0x400];
+        put(&mut ram, 0x100, 0xFF00_0000);
+        put(&mut ram, 0x108, 0x0000_7F00);
+        let mut gfx = Gfx::default();
+        gfx.model = [
+            [0.1, 0.0, 0.0, 0.0],
+            [0.0, 0.1, 0.0, 0.0],
+            [0.0, 0.0, 0.1, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let none = [0u32; 16];
+        gfx.command(&ram, 0xDB, 0xDB02_0000, 24, &none);
+        gfx.command(&ram, 0xDC, (0xDC << 24) | (6 << 8) | 10, 0x100, &none);
+        let c = gfx.lit_color([0, 0, 127, 255]);
+        assert_eq!(
+            c[0], 255,
+            "a 0.1 scale must not turn the light down to a tenth"
+        );
+    }
+
+    #[test]
+    fn fog_replaces_the_alpha_with_a_factor_of_the_depth() {
+        // fm = 512 and fo = -256: depth 1 gives 256, clamped to 255, and depth 0 gives -256, to 0.
+        let near = lit_vertex([0, 0, 0, 77], G_FOG, 0, Some((512, -256)));
+        assert_eq!(near.color[3], 0);
+        let far = lit_vertex([0, 0, 0, 77], G_FOG, 1, Some((512, -256)));
+        assert_eq!(far.color[3], 255);
+        // Without the fog bit the alpha is left alone.
+        let plain = lit_vertex([0, 0, 0, 77], 0, 1, Some((512, -256)));
+        assert_eq!(plain.color[3], 77);
+    }
+
+    #[test]
+    fn a_triangle_with_no_height_is_not_sent() {
+        let mut gfx = Gfx::default();
+        for (i, x) in [0.0, 10.0, 20.0].iter().enumerate() {
+            gfx.vertices[i] = Vertex {
+                clip: [0.0, 0.0, 0.0, 1.0],
+                sx: *x,
+                sy: 5.0,
+                ..Vertex::default()
+            };
+        }
+        gfx.triangle(0, 1, 2);
+        assert_eq!(gfx.triangles, vec![Tri::Culled]);
+        assert!(gfx.stream.is_empty());
+        assert!(gfx.unsupported.none());
     }
 
     #[test]
