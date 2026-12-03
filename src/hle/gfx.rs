@@ -10,6 +10,9 @@ use super::rdram_word;
 use super::task::Family;
 
 /// Geometry mode bits of F3DEX2.
+pub const G_ZBUFFER: u32 = 0x0000_0001;
+pub const G_SHADE: u32 = 0x0000_0004;
+pub const G_LIGHTING: u32 = 0x0002_0000;
 pub const G_CULL_FRONT: u32 = 0x0000_0200;
 pub const G_CULL_BACK: u32 = 0x0000_0400;
 
@@ -67,6 +70,8 @@ pub struct Vertex {
     pub sz: f64,
     /// Depth in the viewport's own units (0 to 1023 for the usual viewport), for `G_BRANCH_Z`.
     pub zraw: f64,
+    /// The vertex colour (or normal, when lighting is on), as stored.
+    pub color: [u8; 4],
 }
 
 /// Which frustum planes a vertex is outside of, one bit each.
@@ -102,8 +107,12 @@ pub enum Tri {
         yh: i32,
         ym: i32,
         yl: i32,
+        /// The 6-bit RDP opcode: 0x08 plus 4 for shade, 2 for texture and 1 for depth.
+        op: u8,
         /// The first eight words of the RDP triangle command (see `setup`).
         edges: [u32; 8],
+        /// The shade block, when the colours are plain vertex colours (lighting is off).
+        shade: Option<[u32; 16]>,
     },
     /// Outside the view or facing away: nothing sent.
     Culled,
@@ -120,6 +129,8 @@ pub struct Gfx {
     vscale: [f64; 4],
     vtrans: [f64; 4],
     mode: u32,
+    /// Whether `G_TEXTURE` turned texturing on.
+    texture_on: bool,
     vertices: [Vertex; 64],
     /// The word `G_RDPHALF_1` left, which `G_BRANCH_Z` uses as its target.
     rdphalf1: u32,
@@ -137,6 +148,7 @@ impl Default for Gfx {
             vscale: [640.0, 480.0, 511.0, 0.0],
             vtrans: [640.0, 480.0, 511.0, 0.0],
             mode: 0,
+            texture_on: false,
             vertices: [Vertex::default(); 64],
             rdphalf1: 0,
             triangles: Vec::new(),
@@ -197,6 +209,7 @@ impl Gfx {
                 }
             }
             Geo::GeometryMode => self.mode = (self.mode & w0 & 0x00FF_FFFF) | w1,
+            Geo::Texture => self.texture_on = (w0 >> 1) & 0x7F != 0,
             Geo::Vtx => self.load_vertices(rdram, w0, dl::resolve(segments, w1)),
             Geo::Tri1 => self.triangle(
                 ((w0 >> 17) & 0x7F) as usize,
@@ -274,6 +287,7 @@ impl Gfx {
                 sy: (-clip[1] * inv * self.vscale[1] + self.vtrans[1]) / 4.0,
                 sz: (clip[2] * inv * self.vscale[2] + self.vtrans[2]) / 4.0,
                 zraw: clip[2] * inv * self.vscale[2] + self.vtrans[2],
+                color: rdram_word(rdram, at + 12).to_be_bytes(),
             };
             if let Some(slot) = self.vertices.get_mut(first.wrapping_add(i)) {
                 *slot = v;
@@ -315,13 +329,27 @@ impl Gfx {
         }
         let mut ys = [va.sy, vb.sy, vc.sy].map(super::setup::quant);
         ys.sort_unstable();
-        let edges = super::setup::edge_words([(va.sx, va.sy), (vb.sx, vb.sy), (vc.sx, vc.sy)], 0)
-            .unwrap_or([0; 8]);
+        let shaded = self.mode & G_SHADE != 0;
+        // With lighting on the colour bytes are a normal, which needs the lights: not done yet.
+        let colors = (shaded && self.mode & G_LIGHTING == 0)
+            .then(|| [va, vb, vc].map(|v| v.color.map(f64::from)));
+        let words = super::setup::triangle_words(
+            [(va.sx, va.sy), (vb.sx, vb.sy), (vc.sx, vc.sy)],
+            colors,
+            0,
+        );
+        let (edges, shade) = words.map_or(([0; 8], None), |w| (w.edges, w.shade));
+        let op = 0x08
+            | (u8::from(shaded) << 2)
+            | (u8::from(self.texture_on) << 1)
+            | u8::from(self.mode & G_ZBUFFER != 0);
         self.triangles.push(Tri::Drawn {
             yh: ys[0],
             ym: ys[1],
             yl: ys[2],
+            op,
             edges,
+            shade,
         });
     }
 }
