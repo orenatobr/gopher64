@@ -98,7 +98,13 @@ fn outside_bits(v: &Vertex) -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tri {
     /// Sent to the RDP unclipped: the Y of its vertices in the RDP's s11.2 units, top to bottom.
-    Drawn { yh: i32, ym: i32, yl: i32 },
+    Drawn {
+        yh: i32,
+        ym: i32,
+        yl: i32,
+        /// The first eight words of the RDP triangle command (see `setup`).
+        edges: [u32; 8],
+    },
     /// Outside the view or facing away: nothing sent.
     Culled,
     /// Partly outside the frustum: the RSP clips it into one or more triangles, not done here.
@@ -307,12 +313,15 @@ impl Gfx {
             self.triangles.push(Tri::Clipped);
             return;
         }
-        let mut ys = [va.sy, vb.sy, vc.sy].map(|y| (y * 4.0).round() as i32);
+        let mut ys = [va.sy, vb.sy, vc.sy].map(super::setup::quant);
         ys.sort_unstable();
+        let edges = super::setup::edge_words([(va.sx, va.sy), (vb.sx, vb.sy), (vc.sx, vc.sy)], 0)
+            .unwrap_or([0; 8]);
         self.triangles.push(Tri::Drawn {
             yh: ys[0],
             ym: ys[1],
             yl: ys[2],
+            edges,
         });
     }
 }
