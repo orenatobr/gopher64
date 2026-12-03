@@ -25,6 +25,16 @@ pub fn rdram_word(rdram: &[u8], address: u32) -> u32 {
         .map_or(0, |b| u32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
 }
 
+/// A triangle command as the real RSP sent it.
+#[cfg(feature = "hle-rsp")]
+struct RealTri {
+    y: (i32, i32, i32),
+    edges: [u32; 8],
+    /// The 6-bit opcode, which says which blocks follow the edges.
+    op: u8,
+    shade: Option<[u32; 16]>,
+}
+
 /// What the shadow check keeps between tasks.
 ///
 /// The RDP can still be reading the list of one task when the next one starts, so the two streams
@@ -43,7 +53,13 @@ struct Shadow {
     /// What the high level code did with each triangle command, not yet matched.
     tri_expected: std::collections::VecDeque<gfx::Tri>,
     /// The Y coordinates (yh, ym, yl) of the triangles the real RSP sent, not yet matched.
-    tri_real: std::collections::VecDeque<((i32, i32, i32), [u32; 8])>,
+    tri_real: std::collections::VecDeque<RealTri>,
+    /// Matched triangles whose RDP opcode agrees, and those that do not.
+    op_ok: u64,
+    op_bad: u64,
+    /// Matched shaded triangles whose colour planes agree, and those that do not.
+    shade_ok: u64,
+    shade_bad: u64,
     /// Matched triangles whose edge coefficients also agree, and those that do not.
     edges_ok: u64,
     edges_bad: u64,
@@ -78,6 +94,36 @@ fn edges_close(expected: &[u32; 8], real: &[u32; 8]) -> bool {
         && (!middle_used || (x_ok(expected[6], real[6]) && slope_ok(expected[7], real[7])))
 }
 
+/// Whether two shade blocks agree: each channel's base within 6 levels of 255 and its slopes
+/// within 10 percent (or a small absolute step). The planes are anchored at XH, so the predicted
+/// base is moved to the real XH first (`xh_delta`, in s15.16), which separates a plane that is wrong
+/// from an edge that is a little off.
+#[cfg(feature = "hle-rsp")]
+fn shade_close(expected: &[u32; 16], real: &[u32; 16], xh_delta: i64) -> bool {
+    // Channel k of a quantity: integer half in `int_at`, fraction half in `frac_at`.
+    let value = |w: &[u32; 16], int_at: usize, frac_at: usize, channel: usize| -> i64 {
+        let (int_word, frac_word) = (w[int_at + channel / 2], w[frac_at + channel / 2]);
+        let (int, frac) = if channel.is_multiple_of(2) {
+            (int_word >> 16, frac_word >> 16)
+        } else {
+            (int_word & 0xFFFF, frac_word & 0xFFFF)
+        };
+        i64::from(((int << 16) | frac) as i32)
+    };
+    (0..4).all(|c| {
+        let moved = value(expected, 0, 4, c) + ((value(expected, 2, 6, c) * xh_delta) >> 16);
+        let base_ok = (moved - value(real, 0, 4, c)).abs() <= 6 << 16;
+        let slope_ok = |int_at: usize, frac_at: usize| {
+            let (a, b) = (
+                value(expected, int_at, frac_at, c),
+                value(real, int_at, frac_at, c),
+            );
+            (a - b).abs() <= (b.abs() / 10).max(0x1800)
+        };
+        base_ok && slope_ok(2, 6) && slope_ok(10, 14)
+    })
+}
+
 /// Matches the predicted triangles with the real ones, in order. Triangles the prediction culls
 /// are skipped, and one it says would be clipped may have become several real ones, so after it the
 /// search for the next match looks a few triangles ahead.
@@ -101,25 +147,47 @@ fn match_triangles(sh: &mut Shadow) {
                 sh.tri_clipped += 1;
                 after_clip = true;
             }
-            gfx::Tri::Drawn { yh, ym, yl, edges } => {
+            gfx::Tri::Drawn {
+                yh,
+                ym,
+                yl,
+                op: want_op,
+                edges,
+                shade,
+            } => {
                 if sh.tri_real.is_empty() {
                     break;
                 }
                 let want = (yh, ym, yl);
                 let window = if after_clip { LOOKAHEAD } else { LOOKAHEAD / 2 };
-                match sh
-                    .tri_real
-                    .iter()
-                    .take(window)
-                    .position(|r| close(r.0, want))
-                {
+                match sh.tri_real.iter().take(window).position(|r| {
+                    // The same triangle: close in height, the same kind, and its top edge
+                    // within two pixels (a different triangle at the same height differs).
+                    close(r.y, want)
+                        && r.op == want_op
+                        && (i64::from(r.edges[4] as i32) - i64::from(edges[4] as i32)).abs()
+                            <= 0x2_0000
+                }) {
                     Some(at) => {
                         sh.tri_extra += at as u64;
-                        let real = sh.tri_real[at].1;
-                        if edges_close(&edges, &real) {
-                            sh.edges_ok += 1;
-                        } else {
-                            sh.edges_bad += 1;
+                        let real = &sh.tri_real[at];
+                        let (edges_good, op_good) =
+                            (edges_close(&edges, &real.edges), want_op == real.op);
+                        let shade_good = match (&shade, &real.shade) {
+                            (Some(a), Some(b)) => Some(shade_close(
+                                a,
+                                b,
+                                i64::from(real.edges[4] as i32) - i64::from(edges[4] as i32),
+                            )),
+                            _ => None,
+                        };
+                        sh.edges_ok += u64::from(edges_good);
+                        sh.edges_bad += u64::from(!edges_good);
+                        sh.op_ok += u64::from(op_good);
+                        sh.op_bad += u64::from(!op_good);
+                        if let Some(good) = shade_good {
+                            sh.shade_ok += u64::from(good);
+                            sh.shade_bad += u64::from(!good);
                         }
                         sh.tri_real.drain(..=at);
                         sh.tri_matched += 1;
@@ -156,14 +224,22 @@ fn check_previous_task(predicted_for_this_task: Option<(Vec<u8>, Vec<gfx::Tri>)>
         let y = |v: u32| ((v << 18) as i32) >> 18;
         let mut edges = [0u32; 8];
         edges.copy_from_slice(&c.words[..8]);
-        sh.tri_real.push_back((
-            (
+        let op = c.op;
+        let shade = (op & 4 != 0).then(|| {
+            let mut block = [0u32; 16];
+            block.copy_from_slice(&c.words[8..24]);
+            block
+        });
+        sh.tri_real.push_back(RealTri {
+            y: (
                 y(c.words[1] & 0x3FFF),
                 y((c.words[1] >> 16) & 0x3FFF),
                 y(c.words[0] & 0x3FFF),
             ),
             edges,
-        ));
+            op,
+            shade,
+        });
     }
     match_triangles(sh);
     let n = sh.real.len().min(sh.expected.len());
@@ -258,7 +334,7 @@ pub fn scan(device: &crate::device::Device) {
     if *total_tasks % 600 == 0 {
         if let Some(sh) = SHADOW.lock().unwrap().as_ref() {
             eprintln!(
-                "[hle-shadow] tasks={} matched={} mismatches={} | triangles matched={} missed={} extra_real={} clipped={} edges_ok={} edges_bad={}",
+                "[hle-shadow] tasks={} matched={} mismatches={} | triangles matched={} missed={} extra_real={} clipped={} edges_ok={} edges_bad={} op_ok={} op_bad={} shade_ok={} shade_bad={}",
                 sh.tasks,
                 sh.matched,
                 sh.mismatches,
@@ -267,7 +343,11 @@ pub fn scan(device: &crate::device::Device) {
                 sh.tri_extra,
                 sh.tri_clipped,
                 sh.edges_ok,
-                sh.edges_bad
+                sh.edges_bad,
+                sh.op_ok,
+                sh.op_bad,
+                sh.shade_ok,
+                sh.shade_bad
             );
         }
         for (name, (family, stats, tasks, cut)) in map.iter() {
