@@ -17,7 +17,8 @@ set -euo pipefail
 git config --global --add safe.directory "*"
 # symbols and relocations must survive for the ELF -> RPX conversion
 export CARGO_PROFILE_RELEASE_STRIP=none
-cargo +cafe build --release --bin gopher64 --no-default-features --target powerpc-nintendo-cafe "$@"
+# hle-rsp: graphics tasks run by the high level code (opt out with "hle_rsp": false in interface.json)
+cargo +cafe build --release --bin gopher64 --no-default-features --features hle-rsp --target powerpc-nintendo-cafe "$@"
 mkdir -p /work/target/wiiu
 cp /cache/target/powerpc-nintendo-cafe/release/gopher64.elf /work/target/wiiu/gopher64.elf
 cargo-wiiu wiiu rpx /work/target/wiiu/gopher64.elf /work/target/wiiu/gopher64.rpx
