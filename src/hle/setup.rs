@@ -75,6 +75,78 @@ fn pack_shade(channels: [[i32; 4]; 4]) -> [u32; 16] {
     w
 }
 
+/// The planes of attributes given per vertex (in the order of `vertices`), as the RDP anchors them:
+/// for each attribute `[base, dx, de, dy]`, the base being the value on the long edge on the pixel
+/// row of the top vertex. Unscaled, so the caller fits them to the command's fixed point formats.
+pub fn attribute_planes(vertices: [Point; 3], channels: &[[f64; 3]]) -> Option<Vec<[f64; 4]>> {
+    let quarter = |v: f64| (v * 4.0).floor() / 4.0;
+    let mut order = [0usize, 1, 2];
+    order.sort_by_key(|i| (y14(vertices[*i].1), *i));
+    let v = order.map(|i| (quarter(vertices[i].0), f64::from(y14(vertices[i].1)) / 4.0));
+    let [(x1, ya), (x2, yb), (x3, yc)] = v;
+    if y14(ya) == y14(yc) {
+        return None;
+    }
+    let dxh = if yc == ya { 0.0 } else { (x3 - x1) / (yc - ya) };
+    let back = f64::from(y14(ya) >> 2) - ya;
+    let xh = x1 + dxh * back;
+    let area = (x2 - x1) * (yc - ya) - (x3 - x1) * (yb - ya);
+    Some(
+        channels
+            .iter()
+            .map(|ch| {
+                let c = order.map(|i| ch[i]);
+                if area == 0.0 {
+                    return [c[0], 0.0, 0.0, 0.0];
+                }
+                let (d2, d3) = (c[1] - c[0], c[2] - c[0]);
+                let dx = (d2 * (yc - ya) - d3 * (yb - ya)) / area;
+                let dy = (d3 * (x2 - x1) - d2 * (x3 - x1)) / area;
+                [c[0] + dx * (xh - x1) + dy * back, dx, dy + dx * dxh, dy]
+            })
+            .collect(),
+    )
+}
+
+/// The 16 word texture block, from per vertex texel coordinates and clip space `w`.
+///
+/// What the real command words showed: `W` is normalised so the nearest vertex of the triangle
+/// has `0x40000000` (`W = 0x40000000 * w_min / w`), and `S` and `T` are the texel coordinate with
+/// 21 fraction bits (`texel * 2^21`) times `W / 0x7FFF0000`, so that `S / W` is linear on screen.
+pub fn texture_block(
+    vertices: [Point; 3],
+    texels: [[f64; 3]; 2],
+    clip_w: [f64; 3],
+) -> Option<[u32; 16]> {
+    let w_min = clip_w.iter().copied().fold(f64::INFINITY, f64::min);
+    if w_min <= 0.0 {
+        return None;
+    }
+    let wn: [f64; 3] = clip_w.map(|w| 1_073_741_824.0 * w_min / w);
+    let scale = |texel: &[f64; 3]| -> [f64; 3] {
+        std::array::from_fn(|i| texel[i] * 2_097_152.0 * wn[i] / 2_147_418_112.0)
+    };
+    let planes = attribute_planes(vertices, &[scale(&texels[0]), scale(&texels[1]), wn])?;
+    let raw = |p: [f64; 4]| p.map(|v| v.round().clamp(-2_147_483_648.0, 2_147_483_647.0) as i32);
+    Some(pack_shade([
+        raw(planes[0]),
+        raw(planes[1]),
+        raw(planes[2]),
+        [0; 4],
+    ]))
+}
+
+/// The four depth words `[base, dx, de, dy]`, from the depth of each vertex after the viewport
+/// (0 to 1023 for the usual one). The real command words carry it times 2^21.
+pub fn depth_block(vertices: [Point; 3], z: [f64; 3]) -> Option<[u32; 4]> {
+    let p = attribute_planes(vertices, &[z])?[0];
+    Some(p.map(|v| {
+        (v * 2_097_152.0)
+            .round()
+            .clamp(-2_147_483_648.0, 2_147_483_647.0) as i32 as u32
+    }))
+}
+
 /// Builds the edge words and, given the colour of each vertex (0 to 255 per channel, in the same
 /// order as `vertices`), the shade block.
 pub fn triangle_words(
@@ -229,6 +301,42 @@ mod tests {
         let s = w.shade.unwrap();
         let base = ((s[0] & 0xFFFF_0000) | (s[4] >> 16)) as i32;
         assert_eq!(base, ((100.0 + 0.5 - 0.75 * 62.0) * 65536.0) as i32);
+    }
+
+    #[test]
+    fn the_nearest_vertex_has_the_largest_w_and_texels_scale_with_it() {
+        // Three vertices at the same depth: W is 0x40000000 everywhere and S is the texel times
+        // 2^21 times 0x40000000 / 0x7FFF0000 (a little over a half).
+        let b = texture_block(
+            [(0.0, 0.0), (10.0, 10.0), (0.0, 20.0)],
+            [[4.0; 3], [8.0; 3]],
+            [100.0; 3],
+        )
+        .unwrap();
+        let value = |int_at: usize, frac_at: usize, ch: usize| {
+            let (i, f) = (b[int_at + ch / 2], b[frac_at + ch / 2]);
+            let (hi, lo) = if ch % 2 == 0 {
+                (i >> 16, f >> 16)
+            } else {
+                (i & 0xFFFF, f & 0xFFFF)
+            };
+            f64::from(((hi << 16) | lo) as i32)
+        };
+        assert_eq!(value(0, 4, 2), 1_073_741_824.0); // W of the b slot
+        let s = value(0, 4, 0);
+        let want = 4.0 * 2_097_152.0 * 1_073_741_824.0 / 2_147_418_112.0;
+        assert!((s - want).abs() < 2.0, "{s} {want}");
+        // Everything is constant, so there are no slopes.
+        assert_eq!(value(2, 6, 0), 0.0);
+        assert_eq!(value(10, 14, 2), 0.0);
+    }
+
+    #[test]
+    fn depth_is_scaled_by_two_to_the_twenty_first() {
+        // z = 1000 at every vertex: the base is 1000 * 2^21 and there are no slopes.
+        let d = depth_block([(0.0, 0.0), (10.0, 10.0), (0.0, 20.0)], [1000.0; 3]).unwrap();
+        assert_eq!(d[0] as i32, 1000 * (1 << 21));
+        assert_eq!(&d[1..], &[0, 0, 0]);
     }
 
     #[test]
