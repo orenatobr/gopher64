@@ -10,11 +10,12 @@ use super::gfx;
 use super::task::{Family, M_GFXTASK, OsTask};
 use crate::device::{self, Device};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// How many tasks were run here and how many went to the emulated RSP, for the report.
-pub static RAN: AtomicU64 = AtomicU64::new(0);
-pub static DECLINED: AtomicU64 = AtomicU64::new(0);
+// 32 bit counters: the PowerPC target of the Wii U has no 64 bit atomics.
+pub static RAN: AtomicU32 = AtomicU32::new(0);
+pub static DECLINED: AtomicU32 = AtomicU32::new(0);
 
 /// Set when a task was run here and the RSP break event has not delivered its end yet. The break
 /// event raises the "task done" signal, as the real microcode does right before it breaks.
@@ -23,10 +24,27 @@ pub static END_PENDING: AtomicBool = AtomicBool::new(false);
 /// `OS_TASK_YIELDED`: the task was started before and is being resumed.
 const TASK_YIELDED: u32 = 1;
 
-/// Whether `GOPHER64_HLE_RUN` asks for the high level run.
+/// Turned on by the front end (the Wii U menu settings).
+static SETTING: AtomicBool = AtomicBool::new(false);
+
+/// Lets the front end switch the high level run on or off.
+pub fn set_enabled(on: bool) {
+    SETTING.store(on, Ordering::Relaxed);
+}
+
+/// Whether the high level run is on: the front end asked for it, or `GOPHER64_HLE_RUN` is set.
 pub fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("GOPHER64_HLE_RUN").is_some())
+    static ENV: OnceLock<bool> = OnceLock::new();
+    SETTING.load(Ordering::Relaxed)
+        || *ENV.get_or_init(|| std::env::var_os("GOPHER64_HLE_RUN").is_some())
+}
+
+/// Tasks run by the high level code and tasks left to the emulated RSP, for the performance log.
+pub fn counts() -> (u32, u32) {
+    (
+        RAN.load(Ordering::Relaxed),
+        DECLINED.load(Ordering::Relaxed),
+    )
 }
 
 /// Rough CPU cycles the real RSP would take: a base, and a share per command word. The game only
@@ -69,7 +87,7 @@ pub fn try_run(device: &mut Device) -> bool {
         emulated_cycles(run.stream.len()),
     );
     let ran = RAN.fetch_add(1, Ordering::Relaxed) + 1;
-    if ran <= 3 || ran.is_multiple_of(100) {
+    if ran <= 3 {
         eprintln!(
             "[hle-run] tasks run by the high level code: {ran}, left to the emulated RSP: {}",
             DECLINED.load(Ordering::Relaxed)

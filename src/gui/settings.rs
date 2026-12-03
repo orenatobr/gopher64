@@ -73,6 +73,10 @@ pub struct GuiSettings {
     /// pictures and a few percent more speed on a desktop, but it has not been measured on a
     /// console. Not in the menu; set `"rdp_thread": true` in `config/interface.json` to try it.
     pub rdp_thread: bool,
+    /// Run graphics tasks of the F3DEX2 family with the high level code instead of the emulated
+    /// RSP, which is the biggest cost on the Wii U. Set `"hle_rsp": false` in
+    /// `config/interface.json` to go back to the emulated RSP for every task.
+    pub hle_rsp: bool,
 }
 
 impl Default for GuiSettings {
@@ -85,6 +89,7 @@ impl Default for GuiSettings {
             expansion_pak: true,
             state_slot: 0,
             rdp_thread: false,
+            hle_rsp: true,
         }
     }
 }
@@ -173,6 +178,12 @@ mod tests {
     #[test]
     fn the_drawing_thread_is_off_by_default_and_read_from_json() {
         assert!(!GuiSettings::default().rdp_thread);
+        assert!(GuiSettings::default().hle_rsp);
+        let off: GuiSettings = serde_json::from_str(r#"{"hle_rsp": false}"#).unwrap();
+        assert!(!off.hle_rsp);
+        // A settings file written before the option existed keeps it on.
+        let old: GuiSettings = serde_json::from_str(r#"{"volume": 50}"#).unwrap();
+        assert!(old.hle_rsp);
         let parsed: GuiSettings = serde_json::from_str(r#"{"rdp_thread": true}"#).unwrap();
         assert!(parsed.rdp_thread);
         assert_eq!(

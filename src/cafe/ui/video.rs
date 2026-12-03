@@ -66,10 +66,15 @@ pub fn log_calibration() {
     }
     black_box(x);
     let ms = started.elapsed().as_secs_f64() * 1000.0;
+    // This runs before the menu exists, so the settings may not be loaded yet.
+    let rdp_thread = cafe::menu::MENU
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|m| m.gui.settings.rdp_thread);
     let line = format!(
-        "calibration iterations={ITERATIONS} ms={ms:.1} million_per_s={:.1} rdp_thread={}\n",
+        "calibration iterations={ITERATIONS} ms={ms:.1} million_per_s={:.1} rdp_thread={rdp_thread:?}\n",
         f64::from(ITERATIONS) / ms / 1000.0,
-        cafe::menu::settings().rdp_thread
     );
     use std::io::Write;
     if let Ok(mut file) = std::fs::OpenOptions::new()
@@ -98,8 +103,15 @@ fn perf_frame_done() {
     let wall = perf.since.elapsed().as_secs_f64() * 1000.0 / n;
     let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / n;
     let (rdp, vi, present) = (ms(perf.rdp), ms(perf.vi), ms(perf.present));
+    #[cfg(feature = "hle-rsp")]
+    let hle = {
+        let (ran, left) = crate::hle::run::counts();
+        format!(" hle_run={ran} hle_left={left}")
+    };
+    #[cfg(not(feature = "hle-rsp"))]
+    let hle = String::new();
     let line = format!(
-        "frames={} skipped={} fps={:.2} wall_ms={:.1} rdp_ms={:.1} vi_ms={:.1} present_ms={:.1} other_ms={:.1}\n",
+        "frames={} skipped={} fps={:.2} wall_ms={:.1} rdp_ms={:.1} vi_ms={:.1} present_ms={:.1} other_ms={:.1}{hle}\n",
         perf.frames,
         perf.skipped,
         1000.0 / wall,
@@ -152,6 +164,8 @@ pub fn init(device: &mut device::Device, _netplay: bool) {
     if cafe::menu::settings().rdp_thread {
         println!("softrdp thread: {}", rdp.enable_thread());
     }
+    #[cfg(feature = "hle-rsp")]
+    crate::hle::run::set_enabled(cafe::menu::settings().hle_rsp);
     *RDP.lock().unwrap() = Some(rdp);
     *PERF.lock().unwrap() = Some(Perf {
         since: Instant::now(),
@@ -318,6 +332,21 @@ pub fn process_rdp_list(now: u64) -> u64 {
     let next = with_rdp(|rdp| rdp.process_commands(now)).unwrap_or(0);
     perf_add(|p| p.rdp += started.elapsed());
     next
+}
+
+/// Runs RDP command words built by the high level RSP, on the software RDP.
+#[cfg(feature = "hle-rsp")]
+pub fn process_rdp_words(words: &[u32], now: u64) -> Option<u64> {
+    let started = Instant::now();
+    let next = with_rdp(|rdp| rdp.process_words(words, now));
+    perf_add(|p| p.rdp += started.elapsed());
+    next
+}
+
+/// The software RDP is the only one on the Wii U.
+#[cfg(feature = "hle-rsp")]
+pub fn software_rdp_in_use() -> bool {
+    RDP.lock().unwrap().is_some()
 }
 
 pub fn translate_rdp_busy_until(old_count: u64, new_count: u64) {
