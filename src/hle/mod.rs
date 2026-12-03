@@ -8,7 +8,9 @@
 // Work in progress: the structures are complete before everything reads them.
 #![allow(dead_code)]
 
+pub mod capture;
 pub mod dl;
+pub mod shadow;
 pub mod task;
 
 /// Reads a big-endian word of the N64 address space from RDRAM, as the games wrote it.
@@ -19,6 +21,79 @@ pub fn rdram_word(rdram: &[u8], address: u32) -> u32 {
     rdram
         .get(at..at + 4)
         .map_or(0, |b| u32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// What the shadow check keeps between tasks.
+///
+/// The RDP can still be reading the list of one task when the next one starts, so the two streams
+/// are compared as running sequences and consumed together, not task by task.
+#[cfg(feature = "hle-rsp")]
+#[derive(Default)]
+struct Shadow {
+    /// Opcodes the high level code predicts, not yet matched against the real stream.
+    expected: std::collections::VecDeque<u8>,
+    /// Opcodes the emulated RSP really sent, not yet matched.
+    real: std::collections::VecDeque<u8>,
+    matched: u64,
+    mismatches: u64,
+    tasks: u64,
+    shown: u32,
+}
+
+#[cfg(feature = "hle-rsp")]
+static SHADOW: std::sync::Mutex<Option<Shadow>> = std::sync::Mutex::new(None);
+
+/// Adds what the real RSP sent since the last call to the running comparison and matches what
+/// both sides have so far. A difference is counted, shown for the first few, and both sides are
+/// dropped so one slip does not shift everything after it.
+#[cfg(feature = "hle-rsp")]
+fn check_previous_task(predicted_for_this_task: Option<Vec<u8>>) {
+    capture::set_active(true);
+    let real_words = capture::take();
+    let mut guard = SHADOW.lock().unwrap();
+    let sh = guard.get_or_insert_with(Shadow::default);
+    sh.real.extend(
+        capture::parse(&real_words)
+            .iter()
+            .map(|c| c.op)
+            .filter(|op| !capture::is_triangle(*op)),
+    );
+    let n = sh.real.len().min(sh.expected.len());
+    let at = (0..n).find(|i| sh.real[*i] != sh.expected[*i]);
+    match at {
+        None => {
+            sh.matched += n as u64;
+            sh.real.drain(..n);
+            sh.expected.drain(..n);
+        }
+        Some(at) => {
+            sh.mismatches += 1;
+            sh.matched += at as u64;
+            if sh.shown < 6 {
+                sh.shown += 1;
+                let window = |v: &std::collections::VecDeque<u8>| {
+                    v.iter()
+                        .skip(at.saturating_sub(4))
+                        .take(10)
+                        .map(|o| format!("{o:02X}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                eprintln!(
+                    "[hle-shadow] differs at {at} after {} matched: real [{}] hle [{}]",
+                    sh.matched,
+                    window(&sh.real),
+                    window(&sh.expected)
+                );
+            }
+            sh.real.clear();
+            sh.expected.clear();
+        }
+    }
+    if let Some(hle) = predicted_for_this_task {
+        sh.expected.extend(hle);
+        sh.tasks += 1;
+    }
 }
 
 /// Diagnostic scan of every graphics task, enabled with `GOPHER64_HLE_SCAN=1` in a build with the
@@ -39,6 +114,9 @@ pub fn scan(device: &crate::device::Device) {
     }
     let ucode = t.ucode_name(&device.rdram.mem);
     let family = task::OsTask::family(&ucode);
+    let predicted = matches!(family, task::Family::F3dex | task::Family::F3dex2)
+        .then(|| shadow::rdp_opcodes(&device.rdram.mem, family, t.data_ptr));
+    check_previous_task(predicted);
     let mut one = dl::Stats::default();
     dl::walk(&device.rdram.mem, family, t.data_ptr, &mut one);
     let mut guard = AGG.lock().unwrap();
@@ -60,6 +138,12 @@ pub fn scan(device: &crate::device::Device) {
     *tasks += 1;
     *total_tasks += 1;
     if *total_tasks % 600 == 0 {
+        if let Some(sh) = SHADOW.lock().unwrap().as_ref() {
+            eprintln!(
+                "[hle-shadow] tasks={} matched={} mismatches={}",
+                sh.tasks, sh.matched, sh.mismatches
+            );
+        }
         for (name, (family, stats, tasks, cut)) in map.iter() {
             let unknown: Vec<(String, u64)> = (0..256)
                 .filter(|i| stats.unknown[*i] > 0)
