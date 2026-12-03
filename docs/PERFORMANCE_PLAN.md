@@ -17,6 +17,10 @@ Profile in the mode the Wii U uses (`scalar-simd`, no SIMD), same game, measured
 
 PowerPC code size of the scalar vector unit (from `llvm-objdump` on the Wii U ELF): `vmulf` is about 300 instructions for 8 lanes and `vmadn` about 820. The mix is mostly packing and unpacking of the 128 bit register (`rlwinm`, `rlwimi`, `lwz`, `stw`, `stwbrx`), so a native 8 lane layout could cut that by something like a third. That is roughly 10 percent of the whole emulator at best, it would touch the `u128` conversions in `savestates.rs` and `rsp_su_instructions.rs`, and it can only be measured in Cemu or on a console. It is not planned, because it does not change the order of magnitude.
 
+Where the RSP time goes, measured by timing each RSP run and reading the task type from DMEM: graphics microcode is about 94 percent of it (Banjo-Kazooie 33.0 s of 33.3 s, Conker 34.6 s of 35.5 s in a 55 second run), audio is under 0.2 percent. The graphics microcodes seen in the six test games are F3DEX 1.21 and 2.08 (Banjo-Kazooie, Banjo-Tooie, Pokemon Stadium 2), F3DEX.NoN and F3DEXBG (Banjo-Tooie, Conker), F3DZEX (Majora's Mask) and S2DEX (sprites). Jet Force Gemini loads a custom one. So a high level graphics RSP for the F3DEX family would remove the largest single cost for five of the six games, and it is the plan chosen over a CPU recompiler (CPU is only 11 percent) and GPU drawing (RDP is 35 percent and the RSP would still be 41).
+
+How it will be validated: a shadow mode runs the high level code on the same display list as the real RSP and compares the RDP command words it produces with the ones the emulated RSP wrote, task by task. Nothing is enabled by default until the words match on every game checked.
+
 Done already: per pixel work removed from showing frames (about 2.4 times faster in Cemu on early frames), idle menu redraws removed, combiner decoded once per primitive.
 
 ## Options, in the order a decision would make sense
