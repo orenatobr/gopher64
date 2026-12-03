@@ -7,6 +7,7 @@
 mod cafe;
 mod cheats;
 mod device;
+mod hle;
 #[cfg(not(target_os = "cafe"))]
 mod netplay;
 // The Wii U has no network stack or RetroAchievements client: inert stand-ins keep the core unchanged.

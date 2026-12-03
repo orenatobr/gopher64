@@ -21,6 +21,8 @@ Where the RSP time goes, measured by timing each RSP run and reading the task ty
 
 How it will be validated: a shadow mode runs the high level code on the same display list as the real RSP and compares the RDP command words it produces with the ones the emulated RSP wrote, task by task. Nothing is enabled by default until the words match on every game checked.
 
+High level RSP, milestone 1 (display list reader, `src/hle`, feature `hle-rsp`, run with `GOPHER64_HLE_SCAN=1`): it parses the `OSTask` at DMEM 0xFC0 and walks the display list of every graphics task, following `G_DL` and the segment table. Opcode numbering follows the microcode version, not its name: 1.xx is the original F3DEX numbering (Banjo-Kazooie) and 2.0x is the F3DEX2 numbering even when the name says F3DEX (Banjo-Tooie, Pokemon Stadium 2, Conker's F3DEXBG, Majora's F3DZEX). Result on real games in the desktop harness, with no runaway list and no unknown opcode: Banjo-Kazooie 2400 tasks and 12.3 million commands, Banjo-Tooie 2294 tasks, Pokemon Stadium 2 5165 tasks, Majora's Mask 1876 tasks (only `G_LOAD_UCODE`, which is real). Conker's lists are clean but carry 16 opcodes of its own (0x10 to 0x1F, about 17 percent of its commands) that need their own handling, and Jet Force Gemini loads a microcode with no version string. Nothing replaces the RSP yet.
+
 Done already: per pixel work removed from showing frames (about 2.4 times faster in Cemu on early frames), idle menu redraws removed, combiner decoded once per primitive.
 
 ## Options, in the order a decision would make sense

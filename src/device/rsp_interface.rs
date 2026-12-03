@@ -497,6 +497,8 @@ fn update_sp_status(device: &mut device::Device, w: u32) {
 
     if device.rsp.regs[SP_STATUS_REG] & SP_STATUS_HALT == 0 && was_halted {
         device.rsp.cpu.broken = false;
+        #[cfg(feature = "hle-rsp")]
+        crate::hle::scan(device);
         do_task(device);
     }
 }

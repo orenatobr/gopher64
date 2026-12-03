@@ -12,6 +12,8 @@ softrdp = []
 state-hash = []
 # Uses the scalar RSP vector code, the one the Wii U runs, on any host, to check it against SSE/NEON.
 scalar-simd = []
+# Work in progress high level graphics RSP; for now only a diagnostic scan of display lists.
+hle-rsp = []
 gui = ["dep:rfd", "dep:slint", "dep:open", "dep:slint-build", "dep:objc2", "dep:objc2-foundation", "dep:semver", "dep:obfstr", "dep:quick-xml", "dep:tokio-tungstenite"]
 
 [lib]
