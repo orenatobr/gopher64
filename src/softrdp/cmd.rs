@@ -146,6 +146,8 @@ pub fn process_into(
         }
     }
 
+    #[cfg(feature = "hle-rsp")]
+    crate::hle::capture::record(&buf[st.partial_len..]);
     let total = buf.len() / 2;
     let mut interrupt = 0u64;
     let mut index = 0usize;

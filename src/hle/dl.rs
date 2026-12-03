@@ -117,7 +117,7 @@ pub fn geo(family: Family, op: u8) -> Option<Geo> {
 }
 
 /// True for the opcodes the microcode forwards to the RDP untouched.
-fn is_rdp(family: Family, op: u8) -> bool {
+pub fn is_rdp(family: Family, op: u8) -> bool {
     match family {
         Family::F3dex => op >= 0xC0,
         Family::F3dex2 => (0xC8..=0xCF).contains(&op) || (op >= 0xE4 && op != 0xF1),
@@ -141,6 +141,17 @@ fn resolve(segments: &[u32; 16], address: u32) -> u32 {
 
 /// Walks the list that starts at `start` (a physical address) and adds what it finds to `stats`.
 pub fn walk(rdram: &[u8], family: Family, start: u32, stats: &mut Stats) {
+    walk_with(rdram, family, start, stats, &mut |_, _, _| {});
+}
+
+/// Like [`walk`], and calls `visit(op, w0, w1)` for every command in execution order.
+pub fn walk_with(
+    rdram: &[u8],
+    family: Family,
+    start: u32,
+    stats: &mut Stats,
+    visit: &mut dyn FnMut(u8, u32, u32),
+) {
     let mut segments = [0u32; 16];
     let mut stack: Vec<u32> = Vec::with_capacity(MAX_DEPTH);
     let mut pc = start & 0x00FF_FFF8;
@@ -157,6 +168,7 @@ pub fn walk(rdram: &[u8], family: Family, start: u32, stats: &mut Stats) {
         let op = (w0 >> 24) as u8;
         pc += 8;
         stats.counts[op as usize] += 1;
+        visit(op, w0, w1);
         match geo(family, op) {
             Some(Geo::Dl) => {
                 let target = resolve(&segments, w1);
@@ -169,6 +181,8 @@ pub fn walk(rdram: &[u8], family: Family, start: u32, stats: &mut Stats) {
                 }
                 pc = target;
             }
+            // The rest of the list is for another microcode, with its own opcodes.
+            Some(Geo::LoadUcode) => return,
             Some(Geo::EndDl) => match stack.pop() {
                 Some(ret) => pc = ret,
                 None => return,
@@ -278,6 +292,19 @@ mod tests {
         assert_eq!(geo(Family::F3dex2, 0x05), Some(Geo::Tri1));
         assert_eq!(s.counts[0x05], 1);
         assert_eq!(s.unknown.iter().sum::<u64>(), 0);
+    }
+
+    #[test]
+    fn loading_another_microcode_ends_the_walk() {
+        let m = ram(&[
+            (0x00, 0xDD00_0000, 0), // G_LOAD_UCODE
+            (0x08, 0x0500_0000, 0), // would be G_TRI1, but belongs to the next microcode
+            (0x10, 0xDF00_0000, 0),
+        ]);
+        let mut s = Stats::default();
+        walk(&m, Family::F3dex2, 0, &mut s);
+        assert_eq!(s.counts[0x05], 0);
+        assert_eq!(s.commands, 1);
     }
 
     #[test]
