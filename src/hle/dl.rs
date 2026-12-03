@@ -12,6 +12,19 @@ const MAX_DEPTH: usize = 18;
 /// Upper bound on commands per walk, so a list that loops cannot hang the emulator.
 const MAX_COMMANDS: u64 = 4_000_000;
 
+/// What the visitor of a walk asks for after a command.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Flow {
+    Continue,
+    /// Leave the current display list as `G_ENDDL` would.
+    EndList,
+    /// Continue at this (segmented) address without coming back, as a branch does.
+    Branch(u32),
+}
+
+/// Called with `(op, w0, w1, segments)` for every command of a walk.
+pub type Visitor<'a> = dyn FnMut(u8, u32, u32, &[u32; 16]) -> Flow + 'a;
+
 /// What a walk found.
 #[derive(Clone)]
 pub struct Stats {
@@ -135,23 +148,21 @@ pub fn name(family: Family, op: u8) -> String {
 }
 
 /// Resolves a segmented address through the segment table.
-fn resolve(segments: &[u32; 16], address: u32) -> u32 {
+pub fn resolve(segments: &[u32; 16], address: u32) -> u32 {
     segments[((address >> 24) & 0xF) as usize].wrapping_add(address & 0x00FF_FFFF) & 0x00FF_FFFF
 }
 
 /// Walks the list that starts at `start` (a physical address) and adds what it finds to `stats`.
 pub fn walk(rdram: &[u8], family: Family, start: u32, stats: &mut Stats) {
-    walk_with(rdram, family, start, stats, &mut |_, _, _| {});
+    walk_with(rdram, family, start, stats, &mut |_, _, _, _| {
+        Flow::Continue
+    });
 }
 
-/// Like [`walk`], and calls `visit(op, w0, w1)` for every command in execution order.
-pub fn walk_with(
-    rdram: &[u8],
-    family: Family,
-    start: u32,
-    stats: &mut Stats,
-    visit: &mut dyn FnMut(u8, u32, u32),
-) {
+/// Like [`walk`], and calls `visit(op, w0, w1, segments)` for every command in execution order. The
+/// visitor can end the list or branch (for culling and `G_BRANCH_Z`).
+/// `segments` is the segment table as set so far, for resolving addresses with [`resolve`].
+pub fn walk_with(rdram: &[u8], family: Family, start: u32, stats: &mut Stats, visit: &mut Visitor) {
     let mut segments = [0u32; 16];
     let mut stack: Vec<u32> = Vec::with_capacity(MAX_DEPTH);
     let mut pc = start & 0x00FF_FFF8;
@@ -168,7 +179,21 @@ pub fn walk_with(
         let op = (w0 >> 24) as u8;
         pc += 8;
         stats.counts[op as usize] += 1;
-        visit(op, w0, w1);
+        let flow = visit(op, w0, w1, &segments);
+        match flow {
+            Flow::Continue => {}
+            Flow::EndList => match stack.pop() {
+                Some(ret) => {
+                    pc = ret;
+                    continue;
+                }
+                None => return,
+            },
+            Flow::Branch(target) => {
+                pc = resolve(&segments, target);
+                continue;
+            }
+        }
         match geo(family, op) {
             Some(Geo::Dl) => {
                 let target = resolve(&segments, w1);

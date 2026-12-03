@@ -10,6 +10,7 @@
 
 pub mod capture;
 pub mod dl;
+pub mod gfx;
 pub mod shadow;
 pub mod task;
 
@@ -38,26 +39,96 @@ struct Shadow {
     mismatches: u64,
     tasks: u64,
     shown: u32,
+    /// What the high level code did with each triangle command, not yet matched.
+    tri_expected: std::collections::VecDeque<gfx::Tri>,
+    /// The Y coordinates (yh, ym, yl) of the triangles the real RSP sent, not yet matched.
+    tri_real: std::collections::VecDeque<(i32, i32, i32)>,
+    tri_matched: u64,
+    tri_missed: u64,
+    tri_extra: u64,
+    tri_clipped: u64,
 }
 
 #[cfg(feature = "hle-rsp")]
 static SHADOW: std::sync::Mutex<Option<Shadow>> = std::sync::Mutex::new(None);
 
+/// Matches the predicted triangles with the real ones, in order. Triangles the prediction culls
+/// are skipped, and one it says would be clipped may have become several real ones, so after it the
+/// search for the next match looks a few triangles ahead.
+#[cfg(feature = "hle-rsp")]
+fn match_triangles(sh: &mut Shadow) {
+    const TOLERANCE: i32 = 3;
+    const LOOKAHEAD: usize = 96;
+    let close = |a: (i32, i32, i32), b: (i32, i32, i32)| {
+        (a.0 - b.0).abs() <= TOLERANCE
+            && (a.1 - b.1).abs() <= TOLERANCE
+            && (a.2 - b.2).abs() <= TOLERANCE
+    };
+    let mut after_clip = false;
+    while let Some(&front) = sh.tri_expected.front() {
+        match front {
+            gfx::Tri::Culled => {
+                sh.tri_expected.pop_front();
+            }
+            gfx::Tri::Clipped => {
+                sh.tri_expected.pop_front();
+                sh.tri_clipped += 1;
+                after_clip = true;
+            }
+            gfx::Tri::Drawn { yh, ym, yl } => {
+                if sh.tri_real.is_empty() {
+                    break;
+                }
+                let want = (yh, ym, yl);
+                let window = if after_clip { LOOKAHEAD } else { LOOKAHEAD / 2 };
+                match sh
+                    .tri_real
+                    .iter()
+                    .take(window)
+                    .position(|r| close(*r, want))
+                {
+                    Some(at) => {
+                        sh.tri_extra += at as u64;
+                        sh.tri_real.drain(..=at);
+                        sh.tri_matched += 1;
+                    }
+                    None => sh.tri_missed += 1,
+                }
+                sh.tri_expected.pop_front();
+                after_clip = false;
+            }
+        }
+    }
+    if sh.tri_real.len() > 20_000 {
+        sh.tri_real.clear();
+    }
+}
+
 /// Adds what the real RSP sent since the last call to the running comparison and matches what
 /// both sides have so far. A difference is counted, shown for the first few, and both sides are
 /// dropped so one slip does not shift everything after it.
 #[cfg(feature = "hle-rsp")]
-fn check_previous_task(predicted_for_this_task: Option<Vec<u8>>) {
+fn check_previous_task(predicted_for_this_task: Option<(Vec<u8>, Vec<gfx::Tri>)>) {
     capture::set_active(true);
     let real_words = capture::take();
     let mut guard = SHADOW.lock().unwrap();
     let sh = guard.get_or_insert_with(Shadow::default);
+    let commands = capture::parse(&real_words);
     sh.real.extend(
-        capture::parse(&real_words)
+        commands
             .iter()
             .map(|c| c.op)
             .filter(|op| !capture::is_triangle(*op)),
     );
+    for c in commands.iter().filter(|c| capture::is_triangle(c.op)) {
+        let y = |v: u32| ((v << 18) as i32) >> 18;
+        sh.tri_real.push_back((
+            y(c.words[1] & 0x3FFF),
+            y((c.words[1] >> 16) & 0x3FFF),
+            y(c.words[0] & 0x3FFF),
+        ));
+    }
+    match_triangles(sh);
     let n = sh.real.len().min(sh.expected.len());
     let at = (0..n).find(|i| sh.real[*i] != sh.expected[*i]);
     match at {
@@ -90,8 +161,9 @@ fn check_previous_task(predicted_for_this_task: Option<Vec<u8>>) {
             sh.expected.clear();
         }
     }
-    if let Some(hle) = predicted_for_this_task {
+    if let Some((hle, tris)) = predicted_for_this_task {
         sh.expected.extend(hle);
+        sh.tri_expected.extend(tris);
         sh.tasks += 1;
     }
 }
@@ -114,8 +186,17 @@ pub fn scan(device: &crate::device::Device) {
     }
     let ucode = t.ucode_name(&device.rdram.mem);
     let family = task::OsTask::family(&ucode);
-    let predicted = matches!(family, task::Family::F3dex | task::Family::F3dex2)
-        .then(|| shadow::rdp_opcodes(&device.rdram.mem, family, t.data_ptr));
+    let predicted = matches!(family, task::Family::F3dex | task::Family::F3dex2).then(|| {
+        if family == task::Family::F3dex2 {
+            let run = gfx::run(&device.rdram.mem, t.data_ptr);
+            (run.rdp_ops, run.triangles)
+        } else {
+            (
+                shadow::rdp_opcodes(&device.rdram.mem, family, t.data_ptr),
+                Vec::new(),
+            )
+        }
+    });
     check_previous_task(predicted);
     let mut one = dl::Stats::default();
     dl::walk(&device.rdram.mem, family, t.data_ptr, &mut one);
@@ -140,8 +221,14 @@ pub fn scan(device: &crate::device::Device) {
     if *total_tasks % 600 == 0 {
         if let Some(sh) = SHADOW.lock().unwrap().as_ref() {
             eprintln!(
-                "[hle-shadow] tasks={} matched={} mismatches={}",
-                sh.tasks, sh.matched, sh.mismatches
+                "[hle-shadow] tasks={} matched={} mismatches={} | triangles matched={} missed={} extra_real={} clipped={}",
+                sh.tasks,
+                sh.matched,
+                sh.mismatches,
+                sh.tri_matched,
+                sh.tri_missed,
+                sh.tri_extra,
+                sh.tri_clipped
             );
         }
         for (name, (family, stats, tasks, cut)) in map.iter() {
