@@ -386,6 +386,34 @@ pub fn process_rdp_list(now: u64) -> u64 {
     unsafe { rdp_process_commands(now) }
 }
 
+/// Runs RDP command words built by the high level RSP. `None` when the software RDP is not the
+/// one in use (the words cannot be sent to parallel-rdp), in which case nothing was run.
+#[cfg(feature = "hle-rsp")]
+pub fn process_rdp_words(words: &[u32], now: u64) -> Option<u64> {
+    #[cfg(feature = "softrdp")]
+    {
+        soft::with(|h| h.rdp.process_words(words, now))
+    }
+    #[cfg(not(feature = "softrdp"))]
+    {
+        let _ = (words, now);
+        None
+    }
+}
+
+/// True when the software RDP is the one drawing, so that words can be fed to it directly.
+#[cfg(feature = "hle-rsp")]
+pub fn software_rdp_in_use() -> bool {
+    #[cfg(feature = "softrdp")]
+    {
+        soft::with(|_| ()).is_some()
+    }
+    #[cfg(not(feature = "softrdp"))]
+    {
+        false
+    }
+}
+
 pub fn translate_rdp_busy_until(old_count: u64, new_count: u64) {
     #[cfg(feature = "softrdp")]
     if soft::with(|h| h.rdp.translate_busy_until(old_count, new_count)).is_some() {

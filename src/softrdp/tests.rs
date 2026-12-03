@@ -205,6 +205,46 @@ fn fill_list_draws_pixels_and_raises_the_sync_interrupt() {
 }
 
 #[test]
+fn injected_words_give_the_same_picture_and_interrupt_as_a_fetched_list() {
+    let mut words = Vec::new();
+    words.extend_from_slice(&set_color_image_16());
+    words.extend_from_slice(&set_other_modes_fill());
+    words.extend_from_slice(&scissor_words());
+    words.extend_from_slice(&set_fill_color(0xF801_F801));
+    words.extend_from_slice(&fill_rect(0, 0, 319, 239));
+    words.extend_from_slice(&set_fill_color(0x07C1_07C1));
+    words.extend_from_slice(&fill_rect(10, 20, 99, 59));
+    words.extend_from_slice(&sync_full());
+
+    let mut fetched = Harness::new();
+    let fetched_interrupt = fetched.submit(LIST_ADDR, &words, 1000);
+    let mut injected = Harness::new();
+    let injected_interrupt = injected.rdp.process_words(&words, 1000);
+
+    assert_eq!(
+        injected_interrupt, fetched_interrupt,
+        "same busy time and interrupt"
+    );
+    for (x, y) in [(0, 0), (319, 239), (10, 20), (99, 59), (100, 60), (50, 40)] {
+        assert_eq!(
+            injected.pixel16(x, y),
+            fetched.pixel16(x, y),
+            "pixel ({x}, {y})"
+        );
+    }
+    assert_eq!(
+        injected.pixel16(50, 40),
+        0x07C1,
+        "the second rectangle covers the first"
+    );
+    assert_eq!(
+        injected.rdram[FB_ADDR as usize..FB_ADDR as usize + 320 * 240 * 2],
+        fetched.rdram[FB_ADDR as usize..FB_ADDR as usize + 320 * 240 * 2],
+        "the whole frame buffer is identical"
+    );
+}
+
+#[test]
 fn list_without_a_full_sync_does_not_interrupt() {
     let mut h = Harness::new();
     let mut words = Vec::new();

@@ -11,6 +11,9 @@
 pub mod capture;
 pub mod dl;
 pub mod gfx;
+// The runner feeds the software RDP and the RSP interface, which exist for the feature only.
+#[cfg(feature = "hle-rsp")]
+pub mod run;
 pub mod setup;
 pub mod shadow;
 pub mod task;

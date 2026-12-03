@@ -170,6 +170,11 @@ pub struct Gfx {
     pub rdp_ops: Vec<u8>,
     /// The words of each of those commands, as the RDP will receive them.
     pub rdp_words: Vec<Vec<u32>>,
+    /// Every command the RDP will receive, in order: those commands and the triangles.
+    pub stream: Vec<u32>,
+    /// The tile and mip map level `G_TEXTURE` selected, which triangles carry in their first word.
+    texture_tile: u32,
+    texture_level: u32,
     /// The othermode words (high, low) the microcode keeps, which `SET_OTHER_MODES` is built from.
     om: [u32; 2],
     /// The slot in `rdp_words` of a texture rectangle waiting for its two halves.
@@ -193,6 +198,9 @@ impl Default for Gfx {
             triangles: Vec::new(),
             rdp_ops: Vec::new(),
             rdp_words: Vec::new(),
+            stream: Vec::new(),
+            texture_tile: 0,
+            texture_level: 0,
             // The microcode's start state, which the first mode change builds on.
             om: [0x0008_0CFF, 0],
             texrect_slot: None,
@@ -228,6 +236,9 @@ impl Gfx {
                     } else {
                         w1
                     };
+                    if op != 0xE4 {
+                        self.stream.extend([w0, w1]);
+                    }
                     self.rdp_words.push(vec![w0, w1]);
                 }
             } else {
@@ -255,8 +266,9 @@ impl Gfx {
                 let word = &mut self.om[usize::from(g == Geo::SetOtherModeL)];
                 *word = (*word & !mask) | (w1 & mask);
                 self.rdp_ops.push(0x2F);
-                self.rdp_words
-                    .push(vec![0xEF00_0000 | (self.om[0] & 0x00FF_FFFF), self.om[1]]);
+                let words = vec![0xEF00_0000 | (self.om[0] & 0x00FF_FFFF), self.om[1]];
+                self.stream.extend(&words);
+                self.rdp_words.push(words);
             }
             Geo::LoadUcode | Geo::ModifyVtx | Geo::Line3d => self.unsupported.other += 1,
             Geo::RdpHalf1 => self.rdphalf1 = w1,
@@ -264,6 +276,7 @@ impl Gfx {
                 if let Some(slot) = self.texrect_slot.take() {
                     let half1 = self.rdphalf1;
                     self.rdp_words[slot].extend([half1, w1]);
+                    self.stream.extend(&self.rdp_words[slot]);
                 }
             }
             Geo::CullDl => {
@@ -291,6 +304,8 @@ impl Gfx {
             Geo::Texture => {
                 self.texture_on = (w0 >> 1) & 0x7F != 0;
                 self.texture_scale = [w1 >> 16, w1 & 0xFFFF];
+                self.texture_tile = (w0 >> 8) & 7;
+                self.texture_level = (w0 >> 11) & 7;
             }
             Geo::Vtx => self.load_vertices(rdram, w0, dl::resolve(segments, w1)),
             Geo::Tri1 => self.triangle(
@@ -475,6 +490,36 @@ impl Gfx {
                 mode: self.mode,
             },
         });
+        // The command as the RDP receives it: the edges, then the blocks the opcode asks for.
+        let blocks_ok = (op & 4 == 0 || shade.is_some())
+            && (op & 2 == 0 || texture.is_some())
+            && (op & 1 == 0 || depth.is_some());
+        if !blocks_ok {
+            // Lighting and texture generation are counted already; anything else is new.
+            let lit = self.mode & G_LIGHTING != 0;
+            let texgen = self.mode & G_TEXTURE_GEN != 0;
+            if (op & 4 != 0 && shade.is_none() && !lit)
+                || (op & 2 != 0 && texture.is_none() && !texgen)
+                || (op & 1 != 0 && depth.is_none())
+            {
+                self.unsupported.other += 1;
+            }
+        } else if edges != [0; 8] {
+            let mut head = edges;
+            head[0] = (head[0] & 0x00FF_FFFF)
+                | ((0xC0 | u32::from(op)) << 24)
+                | (((self.texture_level << 3) | self.texture_tile) << 16);
+            self.stream.extend(head);
+            if let Some(block) = shade {
+                self.stream.extend(block);
+            }
+            if let Some(block) = texture {
+                self.stream.extend(block);
+            }
+            if let Some(block) = depth {
+                self.stream.extend(block);
+            }
+        }
     }
 }
 
@@ -510,6 +555,8 @@ pub struct Run {
     /// The non-triangle RDP opcodes, in order.
     pub rdp_ops: Vec<u8>,
     pub rdp_words: Vec<Vec<u32>>,
+    /// Every command for the RDP, in order.
+    pub stream: Vec<u32>,
 }
 
 /// Runs the display list at `start` (an F3DEX2 family microcode).
@@ -528,6 +575,7 @@ pub fn run(rdram: &[u8], start: u32) -> Run {
         triangles: gfx.triangles,
         rdp_ops: gfx.rdp_ops,
         rdp_words: gfx.rdp_words,
+        stream: gfx.stream,
     }
 }
 

@@ -498,7 +498,12 @@ fn update_sp_status(device: &mut device::Device, w: u32) {
     if device.rsp.regs[SP_STATUS_REG] & SP_STATUS_HALT == 0 && was_halted {
         device.rsp.cpu.broken = false;
         #[cfg(feature = "hle-rsp")]
-        crate::hle::scan(device);
+        {
+            crate::hle::scan(device);
+            if crate::hle::run::try_run(device) {
+                return;
+            }
+        }
         do_task(device);
     }
 }
@@ -527,6 +532,12 @@ fn apply_pending_status(device: &mut device::Device) {
 pub fn rsp_event(device: &mut device::Device) {
     apply_pending_status(device);
     if device.rsp.cpu.broken {
+        // A task run by the high level code ends like the real microcode does: it raises "task
+        // done" (signal 2) right before it breaks, and the game's handler looks for that bit.
+        #[cfg(feature = "hle-rsp")]
+        if crate::hle::run::END_PENDING.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            device.rsp.regs[SP_STATUS_REG] |= SP_STATUS_SIG2;
+        }
         device.rsp.regs[SP_STATUS_REG] |= SP_STATUS_HALT | SP_STATUS_BROKE;
 
         if device.rsp.regs[SP_STATUS_REG] & SP_STATUS_INTR_BREAK != 0 {
