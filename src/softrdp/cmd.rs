@@ -148,6 +148,12 @@ pub fn process_into(
 
     #[cfg(feature = "hle-rsp")]
     crate::hle::capture::record(&buf[st.partial_len..]);
+    Some(run_buffer(st, ram, buf, now, sink))
+}
+
+/// Runs the commands in `buf` (leftover words of the last batch, then the new ones) and keeps
+/// an incomplete last command for the next batch.
+fn run_buffer(st: &mut State, ram: &mut Rdram, buf: &[u32], now: u64, sink: &mut Sink) -> Outcome {
     let total = buf.len() / 2;
     let mut interrupt = 0u64;
     let mut index = 0usize;
@@ -185,10 +191,29 @@ pub fn process_into(
     } else {
         st.partial_len = 0;
     }
-    Some(Outcome {
+    Outcome {
         interrupt,
         incomplete,
-    })
+    }
+}
+
+/// Runs command words that were built by the high level RSP instead of being fetched from
+/// RDRAM or DMEM. `words` must hold whole commands.
+pub fn process_words(
+    st: &mut State,
+    ram: &mut Rdram,
+    words: &[u32],
+    now: u64,
+    buf: &mut Vec<u32>,
+    sink: &mut Sink,
+) -> Outcome {
+    if st.busy_until < now {
+        st.busy_until = now;
+    }
+    buf.clear();
+    buf.extend_from_slice(&st.partial[..st.partial_len]);
+    buf.extend_from_slice(words);
+    run_buffer(st, ram, buf, now, sink)
 }
 
 /// Latches a register command (SET_*) and returns true. Returns false, doing nothing, for the

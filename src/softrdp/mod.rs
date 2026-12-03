@@ -191,6 +191,48 @@ impl SoftRdp {
         }
     }
 
+    /// Runs command words built by the high level RSP, as if the RDP had fetched them. Returns the
+    /// CPU cycles until the DP interrupt must fire, or 0 when the words did not end in a full sync.
+    pub fn process_words(&mut self, words: &[u32], now: u64) -> u64 {
+        let info = self.info;
+        // SAFETY: as in `process_commands`, the pointers come from `GfxInfo` and stay valid.
+        unsafe {
+            let rdram = std::slice::from_raw_parts_mut(info.rdram, info.rdram_size as usize);
+            let mut ram = Rdram::new(rdram);
+            let mut ranges = thread::Ranges::default();
+            let outcome = if self.worker.is_some() {
+                self.queue.clear();
+                cmd::process_words(
+                    &mut self.state,
+                    &mut ram,
+                    words,
+                    now,
+                    &mut self.words,
+                    &mut cmd::Sink::Queue {
+                        words: &mut self.queue,
+                        ranges: &mut ranges,
+                    },
+                )
+            } else {
+                cmd::process_words(
+                    &mut self.state,
+                    &mut ram,
+                    words,
+                    now,
+                    &mut self.words,
+                    &mut cmd::Sink::Direct,
+                )
+            };
+            if let Some(worker) = self.worker.as_mut()
+                && !self.queue.is_empty()
+            {
+                let queued = std::mem::take(&mut self.queue);
+                worker.submit(queued, &ranges, self.state.skip_draw);
+            }
+            outcome.interrupt
+        }
+    }
+
     /// Keeps the "busy until" deadline relative to `COUNT` when the CPU rewrites it.
     pub fn translate_busy_until(&mut self, old_count: u64, new_count: u64) {
         let remaining = self.state.busy_until.saturating_sub(old_count);

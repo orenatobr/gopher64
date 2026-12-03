@@ -56,6 +56,7 @@ pub fn read_regs_dpc(
     if !device.rsp.cpu.running {
         device::cop0::add_cycles(device, 20);
     }
+
     let reg = (address & 0xFFFF) >> 2;
     match reg as usize {
         DPC_STATUS_REG => {
@@ -132,6 +133,69 @@ fn run_rdp(device: &mut device::Device) {
     }
 }
 
+/// A list the high level RSP built while the game had the RDP frozen. The game freezes the RDP to
+/// hold a list back and releases it when it wants the drawing, and the DP interrupt must come after
+/// that, so the list waits here for `DPC_CLR_FREEZE`.
+#[cfg(feature = "hle-rsp")]
+struct PendingList {
+    words: Vec<u32>,
+    start: u32,
+    bytes: u32,
+}
+
+#[cfg(feature = "hle-rsp")]
+static HLE_PENDING: std::sync::Mutex<Option<PendingList>> = std::sync::Mutex::new(None);
+
+/// Like `run_rdp`, for command words the high level RSP built. Returns false, doing nothing, when
+/// the software RDP is not in use or a list of the real RSP is already waiting behind a freeze.
+#[cfg(feature = "hle-rsp")]
+pub fn run_injected(
+    device: &mut device::Device,
+    words: &[u32],
+    fifo_start: u32,
+    bytes: u32,
+) -> bool {
+    if device.rdp.wait_frozen || !ui::video::software_rdp_in_use() {
+        return false;
+    }
+    if device.rdp.regs_dpc[DPC_STATUS_REG] & DPC_STATUS_FREEZE != 0 {
+        let start = fifo_start & 0x00FF_FFF8;
+        device.rdp.regs_dpc[DPC_START_REG] = start;
+        device.rdp.regs_dpc[DPC_END_REG] = start.wrapping_add(bytes) & 0x00FF_FFF8;
+        device.rdp.regs_dpc[DPC_CURRENT_REG] = start;
+        *HLE_PENDING.lock().unwrap() = Some(PendingList {
+            words: words.to_vec(),
+            start: fifo_start,
+            bytes,
+        });
+        return true;
+    }
+    inject_now(device, words, fifo_start, bytes)
+}
+
+/// Runs a list now and sets the RDP registers to where the real microcode would have left them.
+#[cfg(feature = "hle-rsp")]
+fn inject_now(device: &mut device::Device, words: &[u32], fifo_start: u32, bytes: u32) -> bool {
+    let now = device.cpu.cop0.regs[device::cop0::COP0_COUNT_REG];
+    let Some(timer) = ui::video::process_rdp_words(words, now) else {
+        return false;
+    };
+    // The real microcode leaves the RDP's FIFO pointers where it stopped writing: the list starts at
+    // the task's output buffer and the RDP has read all of it. The game looks at them.
+    let start = fifo_start & 0x00FF_FFF8;
+    let end = start.wrapping_add(bytes) & 0x00FF_FFF8;
+    device.rdp.regs_dpc[DPC_START_REG] = start;
+    device.rdp.regs_dpc[DPC_END_REG] = end;
+    device.rdp.regs_dpc[DPC_CURRENT_REG] = end;
+    device.rdp.regs_dpc[DPC_STATUS_REG] |= DPC_STATUS_START_GCLK | DPC_STATUS_PIPE_BUSY;
+    device.rdp.regs_dpc[DPC_PIPEBUSY_REG] = 0xFFFFFF;
+    if timer != 0 {
+        device.rdp.regs_dpc[DPC_STATUS_REG] |= DPC_STATUS_CMD_BUSY;
+        device::events::create_event(device, device::events::EVENT_TYPE_DP, timer)
+    }
+    true
+}
+
 // keep the RDP's busy_until relative to COUNT when the CPU rewrites COUNT
 pub fn translate_busy_until(old_count: u64, new_count: u64) {
     ui::video::translate_rdp_busy_until(old_count, new_count)
@@ -169,6 +233,10 @@ fn update_dpc_status(device: &mut device::Device, w: u32) {
         if device.rdp.wait_frozen {
             run_rdp(device);
             device.rdp.wait_frozen = false;
+        }
+        #[cfg(feature = "hle-rsp")]
+        if let Some(list) = HLE_PENDING.lock().unwrap().take() {
+            inject_now(device, &list.words, list.start, list.bytes);
         }
     }
     if w & DPC_SET_FREEZE != 0 {
