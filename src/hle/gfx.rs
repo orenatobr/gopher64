@@ -14,6 +14,7 @@ pub const G_ZBUFFER: u32 = 0x0000_0001;
 pub const G_SHADE: u32 = 0x0000_0004;
 pub const G_LIGHTING: u32 = 0x0002_0000;
 pub const G_TEXTURE_GEN: u32 = 0x0004_0000;
+pub const G_FOG: u32 = 0x0001_0000;
 pub const G_CULL_FRONT: u32 = 0x0000_0200;
 pub const G_CULL_BACK: u32 = 0x0000_0400;
 
@@ -167,6 +168,13 @@ pub struct Gfx {
     pub triangles: Vec<Tri>,
     /// The non-triangle RDP opcodes the commands produced so far, in order.
     pub rdp_ops: Vec<u8>,
+    /// The words of each of those commands, as the RDP will receive them.
+    pub rdp_words: Vec<Vec<u32>>,
+    /// The othermode words (high, low) the microcode keeps, which `SET_OTHER_MODES` is built from.
+    om: [u32; 2],
+    /// The slot in `rdp_words` of a texture rectangle waiting for its two halves.
+    texrect_slot: Option<usize>,
+    pub unsupported: Unsupported,
 }
 
 impl Default for Gfx {
@@ -184,6 +192,11 @@ impl Default for Gfx {
             rdphalf1: 0,
             triangles: Vec::new(),
             rdp_ops: Vec::new(),
+            rdp_words: Vec::new(),
+            // The microcode's start state, which the first mode change builds on.
+            om: [0x0008_0CFF, 0],
+            texrect_slot: None,
+            unsupported: Unsupported::default(),
         }
     }
 }
@@ -199,8 +212,26 @@ impl Gfx {
         segments: &[u32; 16],
     ) -> dl::Flow {
         let Some(g) = dl::geo(Family::F3dex2, op) else {
-            if dl::is_rdp(Family::F3dex2, op) && !super::capture::is_triangle(op & 0x3F) {
-                self.rdp_ops.push(op & 0x3F);
+            if dl::is_rdp(Family::F3dex2, op) {
+                if !super::capture::is_triangle(op & 0x3F) {
+                    self.rdp_ops.push(op & 0x3F);
+                    if op == 0xE4 {
+                        self.texrect_slot = Some(self.rdp_words.len());
+                    }
+                    if op == 0xEF {
+                        self.om = [w0 & 0x00FF_FFFF, w1];
+                    }
+                    // The image commands carry an address, which the microcode resolves through
+                    // the segment table before sending it on.
+                    let w1 = if matches!(op, 0xFD..=0xFF) {
+                        dl::resolve(segments, w1)
+                    } else {
+                        w1
+                    };
+                    self.rdp_words.push(vec![w0, w1]);
+                }
+            } else {
+                self.unsupported.other += 1;
             }
             return dl::Flow::Continue;
         };
@@ -216,8 +247,25 @@ impl Gfx {
                     self.set_viewport(rdram, dl::resolve(segments, w1));
                 }
             }
-            Geo::SetOtherModeL | Geo::SetOtherModeH => self.rdp_ops.push(0x2F),
+            Geo::SetOtherModeL | Geo::SetOtherModeH => {
+                // The command names a field of the high or low word: `len` bits at `shift`.
+                let len = (w0 & 0xFF) + 1;
+                let shift = 32 - len - ((w0 >> 8) & 0xFF);
+                let mask = (((1u64 << len) - 1) << shift) as u32;
+                let word = &mut self.om[usize::from(g == Geo::SetOtherModeL)];
+                *word = (*word & !mask) | (w1 & mask);
+                self.rdp_ops.push(0x2F);
+                self.rdp_words
+                    .push(vec![0xEF00_0000 | (self.om[0] & 0x00FF_FFFF), self.om[1]]);
+            }
+            Geo::LoadUcode | Geo::ModifyVtx | Geo::Line3d => self.unsupported.other += 1,
             Geo::RdpHalf1 => self.rdphalf1 = w1,
+            Geo::RdpHalf2 => {
+                if let Some(slot) = self.texrect_slot.take() {
+                    let half1 = self.rdphalf1;
+                    self.rdp_words[slot].extend([half1, w1]);
+                }
+            }
             Geo::CullDl => {
                 // Skip the rest of the list when every vertex of the range is outside one plane.
                 let (first, last) = ((w0 & 0xFFFF) as usize / 2, (w1 & 0xFFFF) as usize / 2);
@@ -363,8 +411,12 @@ impl Gfx {
             || vc.clip[3] <= 0.0
         {
             self.triangles.push(Tri::Clipped);
+            self.unsupported.clipped += 1;
             return;
         }
+        self.unsupported.lit += u32::from(self.mode & G_SHADE != 0 && self.mode & G_LIGHTING != 0);
+        self.unsupported.texgen += u32::from(self.texture_on && self.mode & G_TEXTURE_GEN != 0);
+        self.unsupported.fog += u32::from(self.mode & G_FOG != 0);
         let mut ys = [va.sy, vb.sy, vc.sy].map(super::setup::quant);
         ys.sort_unstable();
         let shaded = self.mode & G_SHADE != 0;
@@ -426,12 +478,38 @@ impl Gfx {
     }
 }
 
+/// Features a task used that the high level code does not build yet. A task with none of them
+/// could be run entirely by it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unsupported {
+    /// Triangles drawn with lighting on, whose colour comes from normals and lights.
+    pub lit: u32,
+    /// Textured triangles that use texture generation.
+    pub texgen: u32,
+    /// Triangles drawn with fog on.
+    pub fog: u32,
+    /// Triangles partly outside the near or far plane, which the RSP clips into others.
+    pub clipped: u32,
+    /// Commands that change the microcode or that this code does not know.
+    pub other: u32,
+}
+
+impl Unsupported {
+    /// True when nothing unsupported was used.
+    pub fn none(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// What running a display list through the geometry code produced.
 pub struct Run {
+    /// What the task used that is not built yet.
+    pub unsupported: Unsupported,
     /// What each triangle command did.
     pub triangles: Vec<Tri>,
     /// The non-triangle RDP opcodes, in order.
     pub rdp_ops: Vec<u8>,
+    pub rdp_words: Vec<Vec<u32>>,
 }
 
 /// Runs the display list at `start` (an F3DEX2 family microcode).
@@ -446,8 +524,10 @@ pub fn run(rdram: &[u8], start: u32) -> Run {
         &mut |op, w0, w1, segments| gfx.command(rdram, op, w0, w1, segments),
     );
     Run {
+        unsupported: gfx.unsupported,
         triangles: gfx.triangles,
         rdp_ops: gfx.rdp_ops,
+        rdp_words: gfx.rdp_words,
     }
 }
 
@@ -560,6 +640,49 @@ mod tests {
         assert_eq!(gfx.command(&[], 0x03, 0, 4, &[0; 16]), dl::Flow::EndList);
         gfx.vertices[1].clip[0] = 0.0; // one vertex is inside now
         assert_eq!(gfx.command(&[], 0x03, 0, 4, &[0; 16]), dl::Flow::Continue);
+    }
+
+    #[test]
+    fn set_other_modes_builds_on_the_microcode_start_state() {
+        let mut gfx = Gfx::default();
+        // G_SETOTHERMODE_H of 2 bits at shift 20 (the cycle type) set to 1.
+        let w0 = (0xE3 << 24) | (10 << 8) | 1;
+        gfx.command(&[], 0xE3, w0, 1 << 20, &[0; 16]);
+        // The start state is 0xEF080CFF, so the new word keeps its low bits.
+        assert_eq!(gfx.rdp_words.last().unwrap(), &vec![0xEF18_0CFF, 0]);
+        // G_SETOTHERMODE_L of 3 bits at shift 0 set to 5 changes only the low word.
+        let w0 = (0xE2 << 24) | (29 << 8) | 2;
+        gfx.command(&[], 0xE2, w0, 5, &[0; 16]);
+        assert_eq!(gfx.rdp_words.last().unwrap(), &vec![0xEF18_0CFF, 5]);
+    }
+
+    #[test]
+    fn image_addresses_are_resolved_through_the_segment_table() {
+        let mut gfx = Gfx::default();
+        let mut segments = [0u32; 16];
+        segments[2] = 0x0010_0000;
+        // SET_TEXTURE_IMAGE (0xFD) with an address in segment 2.
+        gfx.command(&[], 0xFD, 0xFD10_0000, 0x0200_0040, &segments);
+        assert_eq!(
+            gfx.rdp_words.last().unwrap(),
+            &vec![0xFD10_0000, 0x0010_0040]
+        );
+        // A command that carries no address is sent as it is.
+        gfx.command(&[], 0xE7, 0xE700_0000, 0, &segments);
+        assert_eq!(gfx.rdp_words.last().unwrap(), &vec![0xE700_0000, 0]);
+    }
+
+    #[test]
+    fn a_texture_rectangle_takes_its_two_halves() {
+        let mut gfx = Gfx::default();
+        let z = [0u32; 16];
+        gfx.command(&[], 0xE4, 0xE400_0001, 0x0000_0002, &z);
+        gfx.command(&[], 0xE1, 0xE100_0000, 0xAAAA_0001, &z);
+        gfx.command(&[], 0xF1, 0xF100_0000, 0xBBBB_0002, &z);
+        assert_eq!(
+            gfx.rdp_words,
+            vec![vec![0xE400_0001, 2, 0xAAAA_0001, 0xBBBB_0002]]
+        );
     }
 
     #[test]

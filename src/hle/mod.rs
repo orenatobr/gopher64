@@ -46,8 +46,14 @@ struct RealTri {
 struct Shadow {
     /// Opcodes the high level code predicts, not yet matched against the real stream.
     expected: std::collections::VecDeque<u8>,
+    /// The words of each of those commands (empty when the prediction does not build them).
+    expected_words: std::collections::VecDeque<Vec<u32>>,
     /// Opcodes the emulated RSP really sent, not yet matched.
     real: std::collections::VecDeque<u8>,
+    real_cmd_words: std::collections::VecDeque<Vec<u32>>,
+    /// Matched non-triangle commands whose words are equal, and those that differ.
+    words_ok: u64,
+    words_bad: u64,
     matched: u64,
     mismatches: u64,
     tasks: u64,
@@ -290,22 +296,25 @@ fn match_triangles(sh: &mut Shadow) {
     }
 }
 
+/// What the high level code predicts for a task: the non-triangle opcodes, their words, and what
+/// each triangle command did.
+#[cfg(feature = "hle-rsp")]
+type Predicted = (Vec<u8>, Vec<Vec<u32>>, Vec<gfx::Tri>);
+
 /// Adds what the real RSP sent since the last call to the running comparison and matches what
 /// both sides have so far. A difference is counted, shown for the first few, and both sides are
 /// dropped so one slip does not shift everything after it.
 #[cfg(feature = "hle-rsp")]
-fn check_previous_task(predicted_for_this_task: Option<(Vec<u8>, Vec<gfx::Tri>)>) {
+fn check_previous_task(predicted_for_this_task: Option<Predicted>) {
     capture::set_active(true);
     let real_words = capture::take();
     let mut guard = SHADOW.lock().unwrap();
     let sh = guard.get_or_insert_with(Shadow::default);
     let commands = capture::parse(&real_words);
-    sh.real.extend(
-        commands
-            .iter()
-            .map(|c| c.op)
-            .filter(|op| !capture::is_triangle(*op)),
-    );
+    for c in commands.iter().filter(|c| !capture::is_triangle(c.op)) {
+        sh.real.push_back(c.op);
+        sh.real_cmd_words.push_back(c.words.clone());
+    }
     for c in commands.iter().filter(|c| capture::is_triangle(c.op)) {
         let y = |v: u32| ((v << 18) as i32) >> 18;
         let mut edges = [0u32; 8];
@@ -334,8 +343,23 @@ fn check_previous_task(predicted_for_this_task: Option<(Vec<u8>, Vec<gfx::Tri>)>
     match at {
         None => {
             sh.matched += n as u64;
+            for i in 0..n {
+                let (e, r) = (&sh.expected_words[i], &sh.real_cmd_words[i]);
+                if !e.is_empty() {
+                    // The RDP ignores the second word of the sync commands, and the RSP leaves
+                    // whatever the FIFO held there.
+                    let sync = matches!(sh.real[i], 0x26..=0x29);
+                    if e[0] == r[0] && (sync || e == r) {
+                        sh.words_ok += 1;
+                    } else {
+                        sh.words_bad += 1;
+                    }
+                }
+            }
             sh.real.drain(..n);
             sh.expected.drain(..n);
+            sh.real_cmd_words.drain(..n);
+            sh.expected_words.drain(..n);
         }
         Some(at) => {
             sh.mismatches += 1;
@@ -359,12 +383,36 @@ fn check_previous_task(predicted_for_this_task: Option<(Vec<u8>, Vec<gfx::Tri>)>
             }
             sh.real.clear();
             sh.expected.clear();
+            sh.real_cmd_words.clear();
+            sh.expected_words.clear();
         }
     }
-    if let Some((hle, tris)) = predicted_for_this_task {
+    if let Some((hle, words, tris)) = predicted_for_this_task {
         sh.expected.extend(hle);
+        sh.expected_words.extend(words);
         sh.tri_expected.extend(tris);
         sh.tasks += 1;
+    }
+}
+
+/// How many tasks the high level code could run entirely, and which feature stops the others.
+/// Per microcode: tasks, tasks with nothing unsupported, then tasks using lit triangles, texture
+/// generation, fog, clipping and unknown commands.
+#[cfg(feature = "hle-rsp")]
+static COVERAGE: std::sync::Mutex<std::collections::BTreeMap<String, [u64; 7]>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(feature = "hle-rsp")]
+fn record_coverage(ucode: &str, u: &gfx::Unsupported) {
+    let mut map = COVERAGE.lock().unwrap();
+    let row = map.entry(ucode.to_string()).or_default();
+    row[0] += 1;
+    row[1] += u64::from(u.none());
+    for (i, n) in [u.lit, u.texgen, u.fog, u.clipped, u.other]
+        .into_iter()
+        .enumerate()
+    {
+        row[2 + i] += u64::from(n > 0);
     }
 }
 
@@ -389,12 +437,12 @@ pub fn scan(device: &crate::device::Device) {
     let predicted = matches!(family, task::Family::F3dex | task::Family::F3dex2).then(|| {
         if family == task::Family::F3dex2 {
             let run = gfx::run(&device.rdram.mem, t.data_ptr);
-            (run.rdp_ops, run.triangles)
+            record_coverage(&ucode, &run.unsupported);
+            (run.rdp_ops, run.rdp_words, run.triangles)
         } else {
-            (
-                shadow::rdp_opcodes(&device.rdram.mem, family, t.data_ptr),
-                Vec::new(),
-            )
+            let ops = shadow::rdp_opcodes(&device.rdram.mem, family, t.data_ptr);
+            let words = vec![Vec::new(); ops.len()];
+            (ops, words, Vec::new())
         }
     });
     check_previous_task(predicted);
@@ -419,12 +467,20 @@ pub fn scan(device: &crate::device::Device) {
     *tasks += 1;
     *total_tasks += 1;
     if *total_tasks % 600 == 0 {
+        for (name, r) in COVERAGE.lock().unwrap().iter() {
+            eprintln!(
+                "[hle-coverage] {name:?} tasks={} fully_supported={} | tasks with lit={} texgen={} fog={} clipped={} other={}",
+                r[0], r[1], r[2], r[3], r[4], r[5], r[6]
+            );
+        }
         if let Some(sh) = SHADOW.lock().unwrap().as_ref() {
             eprintln!(
-                "[hle-shadow] tasks={} matched={} mismatches={} | triangles matched={} missed={} extra_real={} clipped={} edges_ok={} edges_bad={} op_ok={} op_bad={} shade_ok={} shade_bad={} tex_ok={} tex_bad={} z_ok={} z_bad={}",
+                "[hle-shadow] tasks={} matched={} mismatches={} words_ok={} words_bad={} | triangles matched={} missed={} extra_real={} clipped={} edges_ok={} edges_bad={} op_ok={} op_bad={} shade_ok={} shade_bad={} tex_ok={} tex_bad={} z_ok={} z_bad={}",
                 sh.tasks,
                 sh.matched,
                 sh.mismatches,
+                sh.words_ok,
+                sh.words_bad,
                 sh.tri_matched,
                 sh.tri_missed,
                 sh.tri_extra,
