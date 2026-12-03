@@ -11,6 +11,7 @@
 pub mod capture;
 pub mod dl;
 pub mod gfx;
+pub mod setup;
 pub mod shadow;
 pub mod task;
 
@@ -42,7 +43,10 @@ struct Shadow {
     /// What the high level code did with each triangle command, not yet matched.
     tri_expected: std::collections::VecDeque<gfx::Tri>,
     /// The Y coordinates (yh, ym, yl) of the triangles the real RSP sent, not yet matched.
-    tri_real: std::collections::VecDeque<(i32, i32, i32)>,
+    tri_real: std::collections::VecDeque<((i32, i32, i32), [u32; 8])>,
+    /// Matched triangles whose edge coefficients also agree, and those that do not.
+    edges_ok: u64,
+    edges_bad: u64,
     tri_matched: u64,
     tri_missed: u64,
     tri_extra: u64,
@@ -51,6 +55,28 @@ struct Shadow {
 
 #[cfg(feature = "hle-rsp")]
 static SHADOW: std::sync::Mutex<Option<Shadow>> = std::sync::Mutex::new(None);
+
+/// Whether the edge words of a predicted triangle agree with the real ones: the same side for the
+/// long edge, X within half a pixel, and slopes within 5 percent (or a small absolute step).
+#[cfg(feature = "hle-rsp")]
+fn edges_close(expected: &[u32; 8], real: &[u32; 8]) -> bool {
+    let x_ok = |a: u32, b: u32| (i64::from(a as i32) - i64::from(b as i32)).abs() <= 0x8000;
+    let slope_ok = |a: u32, b: u32| {
+        let (a, b) = (i64::from(a as i32), i64::from(b as i32));
+        (a - b).abs() <= (b.abs() / 20).max(0x800)
+    };
+    // An edge of zero height is never walked, so its numbers carry no information.
+    let yh = real[1] & 0x3FFF;
+    let ym = (real[1] >> 16) & 0x3FFF;
+    let yl = real[0] & 0x3FFF;
+    let middle_used = ym != yh;
+    let lower_used = ym != yl;
+    (expected[0] ^ real[0]) & 0x80_0000 == 0
+        && x_ok(expected[4], real[4])
+        && slope_ok(expected[5], real[5])
+        && (!lower_used || (x_ok(expected[2], real[2]) && slope_ok(expected[3], real[3])))
+        && (!middle_used || (x_ok(expected[6], real[6]) && slope_ok(expected[7], real[7])))
+}
 
 /// Matches the predicted triangles with the real ones, in order. Triangles the prediction culls
 /// are skipped, and one it says would be clipped may have become several real ones, so after it the
@@ -75,7 +101,7 @@ fn match_triangles(sh: &mut Shadow) {
                 sh.tri_clipped += 1;
                 after_clip = true;
             }
-            gfx::Tri::Drawn { yh, ym, yl } => {
+            gfx::Tri::Drawn { yh, ym, yl, edges } => {
                 if sh.tri_real.is_empty() {
                     break;
                 }
@@ -85,10 +111,16 @@ fn match_triangles(sh: &mut Shadow) {
                     .tri_real
                     .iter()
                     .take(window)
-                    .position(|r| close(*r, want))
+                    .position(|r| close(r.0, want))
                 {
                     Some(at) => {
                         sh.tri_extra += at as u64;
+                        let real = sh.tri_real[at].1;
+                        if edges_close(&edges, &real) {
+                            sh.edges_ok += 1;
+                        } else {
+                            sh.edges_bad += 1;
+                        }
                         sh.tri_real.drain(..=at);
                         sh.tri_matched += 1;
                     }
@@ -122,10 +154,15 @@ fn check_previous_task(predicted_for_this_task: Option<(Vec<u8>, Vec<gfx::Tri>)>
     );
     for c in commands.iter().filter(|c| capture::is_triangle(c.op)) {
         let y = |v: u32| ((v << 18) as i32) >> 18;
+        let mut edges = [0u32; 8];
+        edges.copy_from_slice(&c.words[..8]);
         sh.tri_real.push_back((
-            y(c.words[1] & 0x3FFF),
-            y((c.words[1] >> 16) & 0x3FFF),
-            y(c.words[0] & 0x3FFF),
+            (
+                y(c.words[1] & 0x3FFF),
+                y((c.words[1] >> 16) & 0x3FFF),
+                y(c.words[0] & 0x3FFF),
+            ),
+            edges,
         ));
     }
     match_triangles(sh);
@@ -221,14 +258,16 @@ pub fn scan(device: &crate::device::Device) {
     if *total_tasks % 600 == 0 {
         if let Some(sh) = SHADOW.lock().unwrap().as_ref() {
             eprintln!(
-                "[hle-shadow] tasks={} matched={} mismatches={} | triangles matched={} missed={} extra_real={} clipped={}",
+                "[hle-shadow] tasks={} matched={} mismatches={} | triangles matched={} missed={} extra_real={} clipped={} edges_ok={} edges_bad={}",
                 sh.tasks,
                 sh.matched,
                 sh.mismatches,
                 sh.tri_matched,
                 sh.tri_missed,
                 sh.tri_extra,
-                sh.tri_clipped
+                sh.tri_clipped,
+                sh.edges_ok,
+                sh.edges_bad
             );
         }
         for (name, (family, stats, tasks, cut)) in map.iter() {
