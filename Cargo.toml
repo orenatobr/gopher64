@@ -12,7 +12,9 @@ softrdp = []
 state-hash = []
 # Uses the scalar RSP vector code, the one the Wii U runs, on any host, to check it against SSE/NEON.
 scalar-simd = []
-# Work in progress high level graphics RSP; for now only a diagnostic scan of display lists.
+# High level graphics RSP: runs graphics tasks of the F3DEX2 family without the emulated RSP. Built into
+# the Wii U port and on by default there; on a desktop it also needs GOPHER64_HLE_RUN=1. With
+# GOPHER64_HLE_SCAN=1 it compares itself with the real RSP and prints a report.
 hle-rsp = []
 gui = ["dep:rfd", "dep:slint", "dep:open", "dep:slint-build", "dep:objc2", "dep:objc2-foundation", "dep:semver", "dep:obfstr", "dep:quick-xml", "dep:tokio-tungstenite"]
 

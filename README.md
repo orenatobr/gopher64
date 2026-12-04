@@ -115,6 +115,16 @@ to drive the menu without a controller.
 
 The software renderer can run on its own thread, which on the Wii U is a second core. It is off by default. Set `"rdp_thread": true` in `sd:/wiiu/apps/Gopher64/config/interface.json` to try it (create the file with just that line if it does not exist). On a desktop, with the same frames out (checked frame by frame on five games), it was about 9 percent faster. It has not been measured on a console, so it is not known whether it helps there. `perf.log` records whether it was on.
 
+## Measuring speed on a console
+
+Nobody has measured this port on a real Wii U yet. If you want to, open Gopher64, start a game and leave it for a few minutes, then read the log from a computer on the same network (the console's FTP server, anonymous login):
+
+```sh
+curl -s ftp://<console ip>:21/fs/vol/external01/wiiu/apps/Gopher64/perf.log | tail -20
+```
+
+Each line is the average over 30 frames: `fps`, `skipped` frames, and the milliseconds per frame spent in the renderer (`rdp_ms`), the emulated CPU and RSP (`other_ms`) and showing the picture (`present_ms`). `hle_run` and `hle_left` count the graphics tasks done by the high level RSP and the ones left to the emulated RSP. Real time is about 50 frames per second (PAL) or 60 (NTSC). To compare, set `"hle_rsp": false` in `sd:/wiiu/apps/Gopher64/config/interface.json` and run the same game again.
+
 ## Games seen so far
 
 Looked at on the desktop test harness, not on a console. The software RDP is shared, so a console should draw the same pictures, only slower.
