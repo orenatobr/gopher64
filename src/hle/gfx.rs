@@ -14,6 +14,13 @@ pub const G_ZBUFFER: u32 = 0x0000_0001;
 pub const G_SHADE: u32 = 0x0000_0004;
 pub const G_LIGHTING: u32 = 0x0002_0000;
 pub const G_TEXTURE_GEN: u32 = 0x0004_0000;
+pub const G_TEXTURE_GEN_LINEAR: u32 = 0x0008_0000;
+
+/// Texture generation: the texel coordinate is `slope * dot + offset`, `dot` being how much the
+/// normal faces a look-at vector. The slope is half the usual 64 texel size and the offset a little
+/// over that; both were fitted to the texture planes of the real RSP.
+const TEXGEN_SLOPE: f64 = 32.0;
+const TEXGEN_OFFSET: f64 = 34.5;
 pub const G_FOG: u32 = 0x0001_0000;
 pub const G_CULL_FRONT: u32 = 0x0000_0200;
 pub const G_CULL_BACK: u32 = 0x0000_0400;
@@ -76,6 +83,8 @@ pub struct Vertex {
     pub color: [u8; 4],
     /// Texture coordinates as stored (s10.5 texels).
     pub tc: [i16; 2],
+    /// For texture generation: how much the normal faces the look-at vectors, in -1 to 1.
+    pub texgen: [f64; 2],
 }
 
 /// Which frustum planes a vertex is outside of, one bit each.
@@ -390,17 +399,32 @@ impl Gfx {
         }
     }
 
-    /// The colour a vertex gets with lighting on: the ambient colour plus each light's colour times
-    fn lit_color(&self, normal: [u8; 4]) -> [u8; 4] {
+    /// The normal bytes of a vertex turned into a unit vector in view space.
+    fn view_normal(&self, normal: [u8; 4]) -> [f64; 3] {
         let n = [normal[0], normal[1], normal[2]].map(|b| f64::from(b as i8) / 127.0);
         let view: [f64; 3] = std::array::from_fn(|k| (0..3).map(|j| n[j] * self.model[j][k]).sum());
         // The microcode renormalises the transformed normal, so a scaled matrix does not dim it.
         let length = view.iter().map(|v| v * v).sum::<f64>().sqrt();
-        let view = if length > 0.0 {
+        if length > 0.0 {
             view.map(|v| v / length)
         } else {
             view
-        };
+        }
+    }
+
+    /// How much the (view space) normal faces each of the two look-at vectors, which sit in the
+    /// first two light slots. Texture generation turns these into texture coordinates.
+    fn texgen_dots(&self, normal: [u8; 4]) -> [f64; 2] {
+        let view = self.view_normal(normal);
+        std::array::from_fn(|axis| {
+            let dir = self.lights[axis].1;
+            (0..3).map(|k| view[k] * f64::from(dir[k]) / 127.0).sum()
+        })
+    }
+
+    /// The colour a vertex gets with lighting on: the ambient colour plus each light's colour times
+    fn lit_color(&self, normal: [u8; 4]) -> [u8; 4] {
+        let view = self.view_normal(normal);
         // The ambient colour comes after the last light.
         let mut rgb = self.lights[(self.num_lights + 2).min(11)].0.map(f64::from);
         for i in 1..=self.num_lights.min(7) {
@@ -433,6 +457,7 @@ impl Gfx {
             zraw: clip[2] * inv * self.vscale[2] + self.vtrans[2],
             color,
             tc,
+            texgen: [0.0; 2],
         }
     }
 
@@ -447,7 +472,9 @@ impl Gfx {
         });
         let tc =
             std::array::from_fn(|i| mix(f64::from(a.tc[i]), f64::from(b.tc[i])).round() as i16);
-        self.screen_vertex(clip, color, tc)
+        let mut v = self.screen_vertex(clip, color, tc);
+        v.texgen = std::array::from_fn(|i| mix(a.texgen[i], b.texgen[i]));
+        v
     }
 
     /// Clips a polygon against one plane, keeping what has a distance of zero or more from it.
@@ -521,7 +548,10 @@ impl Gfx {
                 (rdram_word(rdram, at + 8) >> 16) as u16 as i16,
                 rdram_word(rdram, at + 8) as u16 as i16,
             ];
-            let v = self.screen_vertex(clip, color, tc);
+            let mut v = self.screen_vertex(clip, color, tc);
+            if self.mode & G_TEXTURE_GEN != 0 {
+                v.texgen = self.texgen_dots(rdram_word(rdram, at + 12).to_be_bytes());
+            }
             if let Some(slot) = self.vertices.get_mut(first.wrapping_add(i)) {
                 *slot = v;
             }
@@ -566,7 +596,6 @@ impl Gfx {
             self.triangles.push(Tri::Culled);
             return;
         }
-        self.unsupported.texgen += u32::from(self.texture_on && self.mode & G_TEXTURE_GEN != 0);
         let mut ys = [va.sy, vb.sy, vc.sy].map(super::setup::quant);
         ys.sort_unstable();
         let shaded = self.mode & G_SHADE != 0;
@@ -583,11 +612,19 @@ impl Gfx {
             return;
         };
         let (edges, shade) = (words.edges, words.shade);
-        let texture = (self.texture_on && self.mode & G_TEXTURE_GEN == 0)
+        // The linear form of texture generation (it takes an arc cosine) is not built.
+        let linear_texgen = self.texture_on && self.mode & G_TEXTURE_GEN_LINEAR != 0;
+        self.unsupported.texgen += u32::from(linear_texgen);
+        let texture = (self.texture_on && !linear_texgen)
             .then(|| {
+                let tg = self.mode & G_TEXTURE_GEN != 0;
                 let texel = |k: usize| {
                     [va, vb, vc].map(|v| {
-                        f64::from(v.tc[k]) * f64::from(self.texture_scale[k]) / 65536.0 / 32.0
+                        if tg {
+                            TEXGEN_SLOPE * v.texgen[k] + TEXGEN_OFFSET
+                        } else {
+                            f64::from(v.tc[k]) * f64::from(self.texture_scale[k]) / 65536.0 / 32.0
+                        }
                     })
                 };
                 super::setup::texture_block(
@@ -1053,6 +1090,46 @@ mod tests {
             (mid.clip[2] + mid.clip[3]).abs() < 1e-9,
             "the new vertex is on the near plane"
         );
+    }
+
+    #[test]
+    fn texture_generation_uses_how_much_the_normal_faces_the_look_at_vectors() {
+        let mut gfx = Gfx::default();
+        // Look-at X along +x and look-at Y along +y, in the first two light slots.
+        gfx.lights[0].1 = [127, 0, 0];
+        gfx.lights[1].1 = [0, 127, 0];
+        let d = gfx.texgen_dots([127, 0, 0, 255]);
+        assert!((d[0] - 1.0).abs() < 1e-9 && d[1].abs() < 1e-9, "{d:?}");
+        // A normal along -y faces the second vector the other way.
+        let d = gfx.texgen_dots([0, 0x81, 0, 255]);
+        assert!(d[0].abs() < 1e-9 && d[1] < -0.99, "{d:?}");
+        // The matrix scale does not change it, as for the lights.
+        gfx.model = [
+            [0.1, 0.0, 0.0, 0.0],
+            [0.0, 0.1, 0.0, 0.0],
+            [0.0, 0.0, 0.1, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let d = gfx.texgen_dots([127, 0, 0, 255]);
+        assert!((d[0] - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_generated_texture_coordinate_is_a_slope_times_the_dot_plus_an_offset() {
+        // Facing a look-at vector straight on reaches 66.5 texels, facing away 2.5.
+        assert_eq!(TEXGEN_SLOPE * 1.0 + TEXGEN_OFFSET, 66.5);
+        assert_eq!(TEXGEN_SLOPE * -1.0 + TEXGEN_OFFSET, 2.5);
+    }
+
+    #[test]
+    fn clipping_blends_the_generated_coordinates_too() {
+        let gfx = Gfx::default();
+        let mut a = gfx.screen_vertex([0.0, 0.0, 0.0, 1.0], [0; 4], [0; 2]);
+        let mut b = gfx.screen_vertex([0.5, 0.0, -3.0, 1.0], [0; 4], [0; 2]);
+        a.texgen = [1.0, -1.0];
+        b.texgen = [-1.0, 1.0];
+        let mid = gfx.blend_vertex(&a, &b, 0.25);
+        assert_eq!(mid.texgen, [0.5, -0.5]);
     }
 
     #[test]
