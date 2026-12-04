@@ -21,6 +21,17 @@ pub const G_TEXTURE_GEN_LINEAR: u32 = 0x0008_0000;
 /// over that; both were fitted to the texture planes of the real RSP.
 const TEXGEN_SLOPE: f64 = 32.0;
 const TEXGEN_OFFSET: f64 = 34.5;
+
+/// The linear form of texture generation: the texel goes from 0 to this as the angle between the
+/// normal and the look-at vector goes from 180 to 0 degrees. Fitted to the real texture planes
+/// (the fit preferred the arc cosine to a straight line in the dot product); how well the amplitude
+/// is pinned down is limited, as a sweep from 54 to 66 barely changed the agreement.
+const TEXGEN_LINEAR_RANGE: f64 = 58.0;
+
+/// The texel of linear texture generation for a dot product between -1 and 1.
+fn linear_texel(dot: f64) -> f64 {
+    TEXGEN_LINEAR_RANGE * (1.0 - dot.clamp(-1.0, 1.0).acos() / std::f64::consts::PI)
+}
 pub const G_FOG: u32 = 0x0001_0000;
 pub const G_CULL_FRONT: u32 = 0x0000_0200;
 pub const G_CULL_BACK: u32 = 0x0000_0400;
@@ -549,7 +560,7 @@ impl Gfx {
                 rdram_word(rdram, at + 8) as u16 as i16,
             ];
             let mut v = self.screen_vertex(clip, color, tc);
-            if self.mode & G_TEXTURE_GEN != 0 {
+            if self.mode & (G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR) != 0 {
                 v.texgen = self.texgen_dots(rdram_word(rdram, at + 12).to_be_bytes());
             }
             if let Some(slot) = self.vertices.get_mut(first.wrapping_add(i)) {
@@ -612,15 +623,15 @@ impl Gfx {
             return;
         };
         let (edges, shade) = (words.edges, words.shade);
-        // The linear form of texture generation (it takes an arc cosine) is not built.
-        let linear_texgen = self.texture_on && self.mode & G_TEXTURE_GEN_LINEAR != 0;
-        self.unsupported.texgen += u32::from(linear_texgen);
-        let texture = (self.texture_on && !linear_texgen)
+        let linear = self.mode & G_TEXTURE_GEN_LINEAR != 0;
+        let texture = (self.texture_on)
             .then(|| {
-                let tg = self.mode & G_TEXTURE_GEN != 0;
+                let tg = self.mode & (G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR) != 0;
                 let texel = |k: usize| {
                     [va, vb, vc].map(|v| {
-                        if tg {
+                        if tg && linear {
+                            linear_texel(v.texgen[k])
+                        } else if tg {
                             TEXGEN_SLOPE * v.texgen[k] + TEXGEN_OFFSET
                         } else {
                             f64::from(v.tc[k]) * f64::from(self.texture_scale[k]) / 65536.0 / 32.0
@@ -1119,6 +1130,17 @@ mod tests {
         // Facing a look-at vector straight on reaches 66.5 texels, facing away 2.5.
         assert_eq!(TEXGEN_SLOPE * 1.0 + TEXGEN_OFFSET, 66.5);
         assert_eq!(TEXGEN_SLOPE * -1.0 + TEXGEN_OFFSET, 2.5);
+    }
+
+    #[test]
+    fn linear_texture_generation_follows_the_angle_not_the_dot_product() {
+        assert_eq!(linear_texel(1.0), TEXGEN_LINEAR_RANGE);
+        assert!((linear_texel(0.0) - TEXGEN_LINEAR_RANGE / 2.0).abs() < 1e-9);
+        assert!(linear_texel(-1.0).abs() < 1e-9);
+        // A dot product of 0.5 is an angle of 60 degrees, a third of the way from 0 to 180.
+        assert!((linear_texel(0.5) - TEXGEN_LINEAR_RANGE * 2.0 / 3.0).abs() < 1e-9);
+        // Rounding error that pushes a dot product past 1 must not give NaN.
+        assert_eq!(linear_texel(1.0000001), TEXGEN_LINEAR_RANGE);
     }
 
     #[test]
