@@ -416,6 +416,74 @@ impl Gfx {
         [byte(rgb[0]), byte(rgb[1]), byte(rgb[2]), normal[3]]
     }
 
+    /// A vertex with its clip space position, colour and texture coordinates, put through the
+    /// viewport.
+    fn screen_vertex(&self, clip: [f64; 4], color: [u8; 4], tc: [i16; 2]) -> Vertex {
+        let w = if clip[3] == 0.0 {
+            1.0 / 65536.0
+        } else {
+            clip[3]
+        };
+        let inv = 1.0 / w;
+        Vertex {
+            clip,
+            sx: (clip[0] * inv * self.vscale[0] + self.vtrans[0]) / 4.0,
+            sy: (-clip[1] * inv * self.vscale[1] + self.vtrans[1]) / 4.0,
+            sz: (clip[2] * inv * self.vscale[2] + self.vtrans[2]) / 4.0,
+            zraw: clip[2] * inv * self.vscale[2] + self.vtrans[2],
+            color,
+            tc,
+        }
+    }
+
+    /// The point `t` of the way from `a` to `b`, with the colour and texture coordinates blended.
+    fn blend_vertex(&self, a: &Vertex, b: &Vertex, t: f64) -> Vertex {
+        let mix = |x: f64, y: f64| x + (y - x) * t;
+        let clip = std::array::from_fn(|i| mix(a.clip[i], b.clip[i]));
+        let color = std::array::from_fn(|i| {
+            mix(f64::from(a.color[i]), f64::from(b.color[i]))
+                .round()
+                .clamp(0.0, 255.0) as u8
+        });
+        let tc =
+            std::array::from_fn(|i| mix(f64::from(a.tc[i]), f64::from(b.tc[i])).round() as i16);
+        self.screen_vertex(clip, color, tc)
+    }
+
+    /// Clips a polygon against one plane, keeping what has a distance of zero or more from it.
+    fn clip_polygon(&self, poly: &[Vertex], distance: impl Fn(&Vertex) -> f64) -> Vec<Vertex> {
+        let mut out = Vec::with_capacity(poly.len() + 1);
+        for (i, a) in poly.iter().enumerate() {
+            let b = &poly[(i + 1) % poly.len()];
+            let (da, db) = (distance(a), distance(b));
+            if da >= 0.0 {
+                out.push(*a);
+            }
+            if (da >= 0.0) != (db >= 0.0) {
+                out.push(self.blend_vertex(a, b, da / (da - db)));
+            }
+        }
+        out
+    }
+
+    /// A triangle that crosses the near or far plane becomes a polygon of up to five vertices, sent
+    /// as a fan of triangles.
+    fn clip_triangle(&mut self, verts: [Vertex; 3]) {
+        // Clip space z is between -w and w, so the distances are z + w and w - z.
+        let near = |v: &Vertex| v.clip[2] + v.clip[3];
+        let far = |v: &Vertex| v.clip[3] - v.clip[2];
+        let poly = self.clip_polygon(&verts, near);
+        let poly = self.clip_polygon(&poly, far);
+        self.triangles.push(Tri::Clipped);
+        if poly.len() < 3 {
+            self.triangles.push(Tri::Culled);
+            return;
+        }
+        for i in 1..poly.len() - 1 {
+            self.emit_triangle(poly[0], poly[i], poly[i + 1]);
+        }
+    }
+
     fn load_vertices(&mut self, rdram: &[u8], w0: u32, address: u32) {
         let n = ((w0 >> 12) & 0xFF) as usize;
         let first = (((w0 >> 1) & 0x7F) as usize).wrapping_sub(n);
@@ -437,32 +505,23 @@ impl Gfx {
                 clip[3]
             };
             let inv = 1.0 / w;
-            let v = Vertex {
-                clip,
-                sx: (clip[0] * inv * self.vscale[0] + self.vtrans[0]) / 4.0,
-                sy: (-clip[1] * inv * self.vscale[1] + self.vtrans[1]) / 4.0,
-                sz: (clip[2] * inv * self.vscale[2] + self.vtrans[2]) / 4.0,
-                zraw: clip[2] * inv * self.vscale[2] + self.vtrans[2],
-                color: {
-                    let mut c = if self.mode & G_LIGHTING != 0 {
-                        self.lit_color(rdram_word(rdram, at + 12).to_be_bytes())
-                    } else {
-                        rdram_word(rdram, at + 12).to_be_bytes()
-                    };
-                    // With fog on, the alpha is the fog factor: the depth in -1 to 1 times the
-                    // multiplier plus the offset, clamped to a byte.
-                    if self.mode & G_FOG != 0 {
-                        let ndc_z = clip[2] * inv;
-                        let fog = ndc_z * f64::from(self.fog[0]) + f64::from(self.fog[1]);
-                        c[3] = fog.round().clamp(0.0, 255.0) as u8;
-                    }
-                    c
-                },
-                tc: [
-                    (rdram_word(rdram, at + 8) >> 16) as u16 as i16,
-                    rdram_word(rdram, at + 8) as u16 as i16,
-                ],
+            let mut color = if self.mode & G_LIGHTING != 0 {
+                self.lit_color(rdram_word(rdram, at + 12).to_be_bytes())
+            } else {
+                rdram_word(rdram, at + 12).to_be_bytes()
             };
+            // With fog on, the alpha is the fog factor: the depth in -1 to 1 times the multiplier
+            // plus the offset, clamped to a byte.
+            if self.mode & G_FOG != 0 {
+                let ndc_z = clip[2] * inv;
+                let fog = ndc_z * f64::from(self.fog[0]) + f64::from(self.fog[1]);
+                color[3] = fog.round().clamp(0.0, 255.0) as u8;
+            }
+            let tc = [
+                (rdram_word(rdram, at + 8) >> 16) as u16 as i16,
+                rdram_word(rdram, at + 8) as u16 as i16,
+            ];
+            let v = self.screen_vertex(clip, color, tc);
             if let Some(slot) = self.vertices.get_mut(first.wrapping_add(i)) {
                 *slot = v;
             }
@@ -482,14 +541,6 @@ impl Gfx {
             self.triangles.push(Tri::Culled);
             return;
         }
-        // Facing: the sign of the screen area, which is positive for counter-clockwise on the
-        // screen with y down when it points away.
-        let area = (vb.sx - va.sx) * (vc.sy - va.sy) - (vc.sx - va.sx) * (vb.sy - va.sy);
-        let back = area > 0.0;
-        if (back && self.mode & G_CULL_BACK != 0) || (!back && self.mode & G_CULL_FRONT != 0) {
-            self.triangles.push(Tri::Culled);
-            return;
-        }
         // Only the near and far planes force a clip. Vertices a little outside the sides stay in a
         // guard band the RDP's scissor handles, so the triangle is sent as it is.
         const Z_PLANES: u32 = 16 | 32;
@@ -498,8 +549,21 @@ impl Gfx {
             || vb.clip[3] <= 0.0
             || vc.clip[3] <= 0.0
         {
-            self.triangles.push(Tri::Clipped);
-            self.unsupported.clipped += 1;
+            self.clip_triangle([va, vb, vc]);
+            return;
+        }
+        self.emit_triangle(va, vb, vc);
+    }
+
+    /// Culls by facing, then builds and sends the triangle. The vertices are inside the near and far
+    /// planes.
+    fn emit_triangle(&mut self, va: Vertex, vb: Vertex, vc: Vertex) {
+        // Facing: the sign of the screen area, which is positive for counter-clockwise on the
+        // screen with y down when it points away.
+        let area = (vb.sx - va.sx) * (vc.sy - va.sy) - (vc.sx - va.sx) * (vb.sy - va.sy);
+        let back = area > 0.0;
+        if (back && self.mode & G_CULL_BACK != 0) || (!back && self.mode & G_CULL_FRONT != 0) {
+            self.triangles.push(Tri::Culled);
             return;
         }
         self.unsupported.texgen += u32::from(self.texture_on && self.mode & G_TEXTURE_GEN != 0);
@@ -885,6 +949,110 @@ mod tests {
         // Without the fog bit the alpha is left alone.
         let plain = lit_vertex([0, 0, 0, 77], 0, 1, Some((512, -256)));
         assert_eq!(plain.color[3], 77);
+    }
+
+    /// Loads three vertices given in clip space and runs the triangle command on them.
+    fn clip_case(clips: [[f64; 4]; 3]) -> Gfx {
+        let mut gfx = Gfx::default();
+        for (i, c) in clips.iter().enumerate() {
+            gfx.vertices[i] = gfx.screen_vertex(*c, [255; 4], [0; 2]);
+        }
+        gfx.triangle(0, 1, 2);
+        gfx
+    }
+
+    #[test]
+    fn a_triangle_with_a_vertex_behind_the_near_plane_becomes_two() {
+        // C is at z = -3 with w = 1, behind the near plane z = -w. The part in front is a
+        // quadrilateral: the two vertices inside and the two points on the plane.
+        let gfx = clip_case([
+            [0.0, 0.0, 0.0, 1.0],
+            [0.5, 0.0, 0.0, 1.0],
+            [0.0, 0.5, -3.0, 1.0],
+        ]);
+        let drawn = gfx
+            .triangles
+            .iter()
+            .filter(|t| matches!(t, Tri::Drawn { .. }))
+            .count();
+        assert_eq!(
+            drawn, 2,
+            "a quadrilateral is sent as two triangles: {:?}",
+            gfx.triangles
+        );
+        assert_eq!(
+            gfx.triangles[0],
+            Tri::Clipped,
+            "marked, so the check can allow for the extras"
+        );
+        assert_eq!(
+            gfx.stream.len(),
+            16,
+            "two triangles of eight edge words each"
+        );
+        assert!(
+            gfx.unsupported.none(),
+            "clipping is no longer a reason to leave the task"
+        );
+    }
+
+    #[test]
+    fn a_vertex_beyond_the_far_plane_is_clipped_too() {
+        let gfx = clip_case([
+            [0.0, 0.0, 0.0, 1.0],
+            [0.5, 0.0, 0.0, 1.0],
+            [0.0, 0.5, 3.0, 1.0],
+        ]);
+        let drawn = gfx
+            .triangles
+            .iter()
+            .filter(|t| matches!(t, Tri::Drawn { .. }))
+            .count();
+        assert_eq!(drawn, 2);
+    }
+
+    #[test]
+    fn a_triangle_wholly_behind_the_near_plane_is_dropped() {
+        let gfx = clip_case([
+            [0.0, 0.0, -3.0, 1.0],
+            [0.5, 0.0, -2.0, 1.0],
+            [0.0, 0.5, -4.0, 1.0],
+        ]);
+        assert_eq!(gfx.triangles, vec![Tri::Culled]);
+        assert!(gfx.stream.is_empty());
+    }
+
+    #[test]
+    fn two_vertices_behind_leave_one_triangle() {
+        // Only A is in front of the near plane, so what is left is a triangle.
+        let gfx = clip_case([
+            [0.0, 0.0, 0.0, 1.0],
+            [0.5, 0.0, -3.0, 1.0],
+            [0.0, 0.5, -3.0, 1.0],
+        ]);
+        let drawn = gfx
+            .triangles
+            .iter()
+            .filter(|t| matches!(t, Tri::Drawn { .. }))
+            .count();
+        assert_eq!(drawn, 1);
+    }
+
+    #[test]
+    fn clipping_blends_the_colour_along_the_edge() {
+        let mut gfx = Gfx::default();
+        gfx.vertices[0] = gfx.screen_vertex([0.0, 0.0, 0.0, 1.0], [0, 0, 0, 255], [0; 2]);
+        gfx.vertices[1] = gfx.screen_vertex([0.5, 0.0, 0.0, 1.0], [0, 0, 0, 255], [0; 2]);
+        gfx.vertices[2] = gfx.screen_vertex([0.0, 0.5, -3.0, 1.0], [200, 100, 50, 255], [0; 2]);
+        let a = gfx.vertices[0];
+        let c = gfx.vertices[2];
+        // The edge from A to C meets the near plane a third of the way along (z + w goes 1 to -2).
+        let mid = gfx.blend_vertex(&a, &c, 1.0 / 3.0);
+        assert_eq!(mid.color, [67, 33, 17, 255]);
+        assert!(
+            (mid.clip[2] + mid.clip[3]).abs() < 1e-9,
+            "the new vertex is on the near plane"
+        );
     }
 
     #[test]

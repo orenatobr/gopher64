@@ -87,7 +87,7 @@ pub fn try_run(device: &mut Device) -> bool {
         emulated_cycles(run.stream.len()),
     );
     let ran = RAN.fetch_add(1, Ordering::Relaxed) + 1;
-    if ran <= 3 {
+    if ran <= 3 || ran.is_multiple_of(500) {
         eprintln!(
             "[hle-run] tasks run by the high level code: {ran}, left to the emulated RSP: {}",
             DECLINED.load(Ordering::Relaxed)
