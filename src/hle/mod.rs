@@ -438,15 +438,9 @@ pub fn scan(device: &crate::device::Device) {
     let ucode = t.ucode_name(&device.rdram.mem);
     let family = task::OsTask::family(&ucode);
     let predicted = matches!(family, task::Family::F3dex | task::Family::F3dex2).then(|| {
-        if family == task::Family::F3dex2 {
-            let run = gfx::run(&device.rdram.mem, t.data_ptr);
-            record_coverage(&ucode, &run.unsupported);
-            (run.rdp_ops, run.rdp_words, run.triangles)
-        } else {
-            let ops = shadow::rdp_opcodes(&device.rdram.mem, family, t.data_ptr);
-            let words = vec![Vec::new(); ops.len()];
-            (ops, words, Vec::new())
-        }
+        let run = gfx::run(&device.rdram.mem, family, t.data_ptr);
+        record_coverage(&ucode, &run.unsupported);
+        (run.rdp_ops, run.rdp_words, run.triangles)
     });
     check_previous_task(predicted);
     let mut one = dl::Stats::default();

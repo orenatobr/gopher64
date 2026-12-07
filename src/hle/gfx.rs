@@ -171,6 +171,8 @@ pub enum Tri {
 
 /// The state the microcode keeps between commands.
 pub struct Gfx {
+    /// The numbering and field layout of the microcode: F3DEX2 or the original F3DEX (1.xx).
+    family: Family,
     model: Mat,
     projection: Mat,
     stack: Vec<Mat>,
@@ -211,6 +213,7 @@ pub struct Gfx {
 impl Default for Gfx {
     fn default() -> Self {
         Self {
+            family: Family::F3dex2,
             model: IDENTITY,
             projection: IDENTITY,
             stack: Vec::new(),
@@ -239,7 +242,39 @@ impl Default for Gfx {
 }
 
 impl Gfx {
-    /// Executes one F3DEX2 command. `segments` resolves the addresses it carries.
+    /// A fresh state for a microcode of this family (F3DEX2 or the original F3DEX).
+    pub fn new(family: Family) -> Self {
+        Self {
+            family,
+            ..Self::default()
+        }
+    }
+
+    /// True for the original F3DEX (1.xx), whose commands are laid out differently.
+    fn original(&self) -> bool {
+        self.family == Family::F3dex
+    }
+
+    /// True when texture coordinates come from the normals. The original F3DEX needs
+    /// `G_TEXTURE_GEN` itself: games leave `G_TEXTURE_GEN_LINEAR` set while it is off.
+    fn texgen_on(&self) -> bool {
+        if self.original() {
+            self.mode & G_TEXTURE_GEN != 0
+        } else {
+            self.mode & (G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR) != 0
+        }
+    }
+
+    /// The geometry mode bits that cull front and back faces: they moved between the families.
+    fn cull_bits(&self) -> (u32, u32) {
+        if self.original() {
+            (0x0000_1000, 0x0000_2000)
+        } else {
+            (G_CULL_FRONT, G_CULL_BACK)
+        }
+    }
+
+    /// Executes one command of this state's family. `segments` resolves the addresses it carries.
     pub fn command(
         &mut self,
         rdram: &[u8],
@@ -248,8 +283,10 @@ impl Gfx {
         w1: u32,
         segments: &[u32; 16],
     ) -> dl::Flow {
-        let Some(g) = dl::geo(Family::F3dex2, op) else {
-            if dl::is_rdp(Family::F3dex2, op) {
+        let family = self.family;
+        let original = self.original();
+        let Some(g) = dl::geo(family, op) else {
+            if dl::is_rdp(family, op) {
                 if !super::capture::is_triangle(op & 0x3F) {
                     self.rdp_ops.push(op & 0x3F);
                     if op == 0xE4 {
@@ -282,6 +319,20 @@ impl Gfx {
                     self.model = m;
                 }
             }
+            // The original F3DEX names the memory in the byte above the low half: 0x80 is the
+            // viewport, 0x82 and 0x84 the look-at vectors, then a light every 2 from 0x86.
+            Geo::MoveMem if original => match (w0 >> 16) & 0xFF {
+                0x80 => self.set_viewport(rdram, dl::resolve(segments, w1)),
+                index @ 0x82..=0x9C if index % 2 == 0 => {
+                    let slot = match index {
+                        0x84 => 0,
+                        0x82 => 1,
+                        _ => 2 + (index as usize - 0x86) / 2,
+                    };
+                    self.set_light_slot(rdram, slot, dl::resolve(segments, w1));
+                }
+                _ => {}
+            },
             Geo::MoveMem => match w0 & 0xFF {
                 8 => self.set_viewport(rdram, dl::resolve(segments, w1)),
                 10 => self.set_light(
@@ -289,6 +340,13 @@ impl Gfx {
                     ((w0 >> 8) & 0xFF) as usize * 8,
                     dl::resolve(segments, w1),
                 ),
+                _ => {}
+            },
+            // The original F3DEX has the index in the low byte and counts the lights as
+            // `(n + 1) * 32` plus a flag bit.
+            Geo::MoveWord if original => match w0 & 0xFF {
+                2 => self.num_lights = ((w1 & 0x7FFF_FFFF) / 32).saturating_sub(1) as usize,
+                8 => self.fog = [(w1 >> 16) as i16, w1 as i16],
                 _ => {}
             },
             // Index 2 sets how many lights are on, as n * 24 (the original F3DEX counts differently).
@@ -299,8 +357,12 @@ impl Gfx {
             },
             Geo::SetOtherModeL | Geo::SetOtherModeH => {
                 // The command names a field of the high or low word: `len` bits at `shift`.
-                let len = (w0 & 0xFF) + 1;
-                let shift = 32 - len - ((w0 >> 8) & 0xFF);
+                let (len, shift) = if original {
+                    (w0 & 0xFF, (w0 >> 8) & 0xFF)
+                } else {
+                    let len = (w0 & 0xFF) + 1;
+                    (len, 32 - len - ((w0 >> 8) & 0xFF))
+                };
                 let mask = (((1u64 << len) - 1) << shift) as u32;
                 let word = &mut self.om[usize::from(g == Geo::SetOtherModeL)];
                 *word = (*word & !mask) | (w1 & mask);
@@ -320,7 +382,8 @@ impl Gfx {
             }
             Geo::CullDl => {
                 // Skip the rest of the list when every vertex of the range is outside one plane.
-                let (first, last) = ((w0 & 0xFFFF) as usize / 2, (w1 & 0xFFFF) as usize / 2);
+                let size = if original { 40 } else { 2 };
+                let (first, last) = ((w0 & 0xFFFF) as usize / size, (w1 & 0xFFFF) as usize / size);
                 let outside = self
                     .vertices
                     .get(first..=last)
@@ -339,14 +402,45 @@ impl Gfx {
                     return dl::Flow::Branch(self.rdphalf1);
                 }
             }
+            // The original F3DEX has one command to clear bits and another to set them.
+            Geo::GeometryMode if original => {
+                if op == 0xB6 {
+                    self.mode &= !w1;
+                } else {
+                    self.mode |= w1;
+                }
+            }
             Geo::GeometryMode => self.mode = (self.mode & w0 & 0x00FF_FFFF) | w1,
             Geo::Texture => {
-                self.texture_on = (w0 >> 1) & 0x7F != 0;
+                self.texture_on = if original {
+                    w0 & 0xFF != 0
+                } else {
+                    (w0 >> 1) & 0x7F != 0
+                };
                 self.texture_scale = [w1 >> 16, w1 & 0xFFFF];
                 self.texture_tile = (w0 >> 8) & 7;
                 self.texture_level = (w0 >> 11) & 7;
             }
             Geo::Vtx => self.load_vertices(rdram, w0, dl::resolve(segments, w1)),
+            // The original F3DEX keeps the indices, doubled, in the bytes of the word.
+            Geo::Tri1 if original => self.triangle(
+                ((w1 >> 17) & 0x7F) as usize,
+                ((w1 >> 9) & 0x7F) as usize,
+                ((w1 >> 1) & 0x7F) as usize,
+            ),
+            Geo::Tri2 if original => {
+                self.triangle(
+                    ((w1 >> 17) & 0x7F) as usize,
+                    ((w1 >> 9) & 0x7F) as usize,
+                    ((w1 >> 1) & 0x7F) as usize,
+                );
+                self.triangle(
+                    ((w0 >> 17) & 0x7F) as usize,
+                    ((w0 >> 9) & 0x7F) as usize,
+                    ((w0 >> 1) & 0x7F) as usize,
+                );
+            }
+            Geo::Quad if original => self.unsupported.other += 1,
             Geo::Tri1 => self.triangle(
                 ((w0 >> 17) & 0x7F) as usize,
                 ((w0 >> 9) & 0x7F) as usize,
@@ -371,11 +465,16 @@ impl Gfx {
     }
 
     fn load_matrix(&mut self, rdram: &[u8], w0: u32, address: u32) {
-        // The microcode flips the push bit, so a set bit means "no push" in the command.
-        let params = (w0 & 0xFF) ^ 1;
-        let projection = params & 4 != 0;
-        let load = params & 2 != 0;
-        let push = params & 1 != 0;
+        // The microcode flips the push bit, so a set bit means "no push" in the command. The
+        // original F3DEX has the parameters in the byte above the low half, with the bits for
+        // projection (1), load (2) and push (4, inverted).
+        let (projection, load, push) = if self.original() {
+            let p = (w0 >> 16) & 0xFF;
+            (p & 1 != 0, p & 2 != 0, p & 4 == 0)
+        } else {
+            let params = (w0 & 0xFF) ^ 1;
+            (params & 4 != 0, params & 2 != 0, params & 1 != 0)
+        };
         let m = read_matrix(rdram, address);
         if projection {
             self.projection = if load { m } else { mul(&m, &self.projection) };
@@ -399,7 +498,11 @@ impl Gfx {
     /// `G_MV_LIGHT`: a light, or the ambient colour, goes to the slot its offset names. Lights are
     /// 24 bytes apart in the microcode's memory, the first two slots being for the look-at vectors.
     fn set_light(&mut self, rdram: &[u8], offset: usize, address: u32) {
-        let slot = offset / 24;
+        self.set_light_slot(rdram, offset / 24, address);
+    }
+
+    /// Loads the colour and direction in RDRAM into a light slot (0 and 1 are the look-at vectors).
+    fn set_light_slot(&mut self, rdram: &[u8], slot: usize, address: u32) {
         let color = rdram_word(rdram, address).to_be_bytes();
         let dir = rdram_word(rdram, address.wrapping_add(8)).to_be_bytes();
         if let Some(l) = self.lights.get_mut(slot) {
@@ -510,7 +613,15 @@ impl Gfx {
         // Clip space z is between -w and w, so the distances are z + w and w - z.
         let near = |v: &Vertex| v.clip[2] + v.clip[3];
         let far = |v: &Vertex| v.clip[3] - v.clip[2];
-        let poly = self.clip_polygon(&verts, near);
+        // The original F3DEX has no guard band, so the sides of the view cut triangles too.
+        let mut poly = verts.to_vec();
+        if self.original() {
+            poly = self.clip_polygon(&poly, |v| v.clip[0] + v.clip[3]);
+            poly = self.clip_polygon(&poly, |v| v.clip[3] - v.clip[0]);
+            poly = self.clip_polygon(&poly, |v| v.clip[1] + v.clip[3]);
+            poly = self.clip_polygon(&poly, |v| v.clip[3] - v.clip[1]);
+        }
+        let poly = self.clip_polygon(&poly, near);
         let poly = self.clip_polygon(&poly, far);
         self.triangles.push(Tri::Clipped);
         if poly.len() < 3 {
@@ -523,8 +634,13 @@ impl Gfx {
     }
 
     fn load_vertices(&mut self, rdram: &[u8], w0: u32, address: u32) {
-        let n = ((w0 >> 12) & 0xFF) as usize;
-        let first = (((w0 >> 1) & 0x7F) as usize).wrapping_sub(n);
+        let (n, first) = if self.original() {
+            // Count in bits 10 to 15 and the first slot, doubled, in bits 16 to 23.
+            (((w0 >> 10) & 0x3F) as usize, ((w0 >> 17) & 0x7F) as usize)
+        } else {
+            let n = ((w0 >> 12) & 0xFF) as usize;
+            ((n), (((w0 >> 1) & 0x7F) as usize).wrapping_sub(n))
+        };
         let mvp = mul(&self.model, &self.projection);
         for i in 0..n {
             let at = address.wrapping_add(i as u32 * 16);
@@ -560,7 +676,7 @@ impl Gfx {
                 rdram_word(rdram, at + 8) as u16 as i16,
             ];
             let mut v = self.screen_vertex(clip, color, tc);
-            if self.mode & (G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR) != 0 {
+            if self.texgen_on() {
                 v.texgen = self.texgen_dots(rdram_word(rdram, at + 12).to_be_bytes());
             }
             if let Some(slot) = self.vertices.get_mut(first.wrapping_add(i)) {
@@ -584,8 +700,8 @@ impl Gfx {
         }
         // Only the near and far planes force a clip. Vertices a little outside the sides stay in a
         // guard band the RDP's scissor handles, so the triangle is sent as it is.
-        const Z_PLANES: u32 = 16 | 32;
-        if (oa | ob | oc) & Z_PLANES != 0
+        let planes = if self.original() { 63 } else { 16 | 32 };
+        if (oa | ob | oc) & planes != 0
             || va.clip[3] <= 0.0
             || vb.clip[3] <= 0.0
             || vc.clip[3] <= 0.0
@@ -603,7 +719,8 @@ impl Gfx {
         // screen with y down when it points away.
         let area = (vb.sx - va.sx) * (vc.sy - va.sy) - (vc.sx - va.sx) * (vb.sy - va.sy);
         let back = area > 0.0;
-        if (back && self.mode & G_CULL_BACK != 0) || (!back && self.mode & G_CULL_FRONT != 0) {
+        let (cull_front, cull_back) = self.cull_bits();
+        if (back && self.mode & cull_back != 0) || (!back && self.mode & cull_front != 0) {
             self.triangles.push(Tri::Culled);
             return;
         }
@@ -626,7 +743,7 @@ impl Gfx {
         let linear = self.mode & G_TEXTURE_GEN_LINEAR != 0;
         let texture = (self.texture_on)
             .then(|| {
-                let tg = self.mode & (G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR) != 0;
+                let tg = self.texgen_on();
                 let texel = |k: usize| {
                     [va, vb, vc].map(|v| {
                         if tg && linear {
@@ -684,7 +801,7 @@ impl Gfx {
         if !blocks_ok {
             // Lighting and texture generation are counted already; anything else is new.
             let lit = self.mode & G_LIGHTING != 0;
-            let texgen = self.mode & G_TEXTURE_GEN != 0;
+            let texgen = self.texgen_on();
             if (op & 4 != 0 && shade.is_none() && !lit)
                 || (op & 2 != 0 && texture.is_none() && !texgen)
                 || (op & 1 != 0 && depth.is_none())
@@ -746,13 +863,13 @@ pub struct Run {
     pub stream: Vec<u32>,
 }
 
-/// Runs the display list at `start` (an F3DEX2 family microcode).
-pub fn run(rdram: &[u8], start: u32) -> Run {
-    let mut gfx = Gfx::default();
+/// Runs the display list at `start` (a microcode of the given family).
+pub fn run(rdram: &[u8], family: Family, start: u32) -> Run {
+    let mut gfx = Gfx::new(family);
     let mut stats = dl::Stats::default();
     dl::walk_with(
         rdram,
-        Family::F3dex2,
+        family,
         start,
         &mut stats,
         &mut |op, w0, w1, segments| gfx.command(rdram, op, w0, w1, segments),
@@ -808,6 +925,143 @@ mod tests {
         let v = gfx.vertices[0];
         assert_eq!(v.sx, 160.0);
         assert_eq!(v.sy, 120.0);
+    }
+
+    /// The original F3DEX (1.xx) with the commands laid out as the Banjo-Kazooie lists show them.
+    fn original() -> Gfx {
+        Gfx::new(Family::F3dex)
+    }
+
+    #[test]
+    fn original_vertices_have_the_count_in_bits_10_to_15_and_the_slot_doubled() {
+        let mut ram = vec![0u8; 0x400];
+        put(&mut ram, 0x200, 0);
+        put(&mut ram, 0x204, 0);
+        let mut gfx = original();
+        // 040071BF: 28 vertices (the length field is 28 * 16 - 1) loaded at slot 0.
+        // Here two vertices at slot 3, so the count is 2 and the slot byte is 6.
+        gfx.command(
+            &ram,
+            0x04,
+            (6 << 16) | (2 << 10) | (2 * 16 - 1),
+            0x200,
+            &[0; 16],
+        );
+        assert_eq!(gfx.vertices[3].sx, 160.0);
+        assert_eq!(gfx.vertices[4].sx, 160.0);
+        // Slot 2 was not touched, so it is still the default vertex.
+        assert_eq!(gfx.vertices[2].sx, 0.0);
+    }
+
+    #[test]
+    fn original_matrix_parameters_come_from_the_byte_above_the_low_half() {
+        // 01030040: projection (1) and load (2), no push. 01060040 would be model view with load.
+        let mut ram = vec![0u8; 0x200];
+        put(&mut ram, 0x100, 3u32 << 16);
+        let mut gfx = original();
+        gfx.command(&ram, 0x01, 0x0103_0040, 0x100, &[0; 16]);
+        assert_eq!(gfx.projection[0][0], 3.0);
+        assert_eq!(gfx.model[0][0], 1.0);
+        // 01060040: the push bit (4) is inverted, so it is clear to mean push: here it is set, so
+        // the model view is loaded without a push.
+        gfx.command(&ram, 0x01, 0x0106_0040, 0x100, &[0; 16]);
+        assert_eq!(gfx.model[0][0], 3.0);
+        assert!(gfx.stack.is_empty());
+        // 01020040 has the push bit clear: the previous model view goes on the stack.
+        gfx.command(&ram, 0x01, 0x0102_0040, 0x100, &[0; 16]);
+        assert_eq!(gfx.stack.len(), 1);
+    }
+
+    #[test]
+    fn original_geometry_mode_has_a_clear_and_a_set_command() {
+        let mut gfx = original();
+        gfx.command(&[], 0xB7, 0xB700_0000, 0x0000_2204, &[0; 16]);
+        assert_eq!(gfx.mode, 0x2204);
+        // G_CLEARGEOMETRYMODE clears the bits of its second word.
+        gfx.command(&[], 0xB6, 0xB600_0000, 0x0000_2000, &[0; 16]);
+        assert_eq!(gfx.mode, 0x0204);
+        // Face culling lives in bits 0x1000 (front) and 0x2000 (back) here.
+        assert_eq!(gfx.cull_bits(), (0x1000, 0x2000));
+    }
+
+    #[test]
+    fn original_texture_generation_needs_the_generation_bit_not_only_the_linear_one() {
+        let mut gfx = original();
+        // Banjo-Kazooie leaves G_TEXTURE_GEN_LINEAR set while texture generation is off.
+        gfx.mode = G_TEXTURE_GEN_LINEAR | G_SHADE;
+        assert!(!gfx.texgen_on());
+        gfx.mode |= G_TEXTURE_GEN;
+        assert!(gfx.texgen_on());
+        // F3DEX2 keeps treating either bit as texture generation.
+        let mut ex2 = Gfx::default();
+        ex2.mode = G_TEXTURE_GEN_LINEAR;
+        assert!(ex2.texgen_on());
+    }
+
+    #[test]
+    fn original_other_modes_use_a_shift_and_a_length_as_they_are() {
+        let mut gfx = original();
+        // B900031D 0F0A4030: 29 bits from bit 3 of the low word.
+        gfx.command(&[], 0xB9, 0xB900_031D, 0x0F0A_4030, &[0; 16]);
+        assert_eq!(gfx.om[1], 0x0F0A_4030 & (((1u64 << 29) - 1) << 3) as u32);
+        // BA001701 sets one bit, 23, of the high word.
+        gfx.command(&[], 0xBA, 0xBA00_1701, 0x0080_0000, &[0; 16]);
+        assert_eq!(gfx.om[0] & 0x0080_0000, 0x0080_0000);
+    }
+
+    #[test]
+    fn original_triangles_have_their_indices_doubled_in_the_bytes_of_the_words() {
+        let mut gfx = original();
+        for (i, y) in [0.0, 10.0, 20.0, 30.0, 40.0, 50.0].into_iter().enumerate() {
+            gfx.vertices[i] = Vertex {
+                clip: [0.0, 0.0, 0.0, 1.0],
+                sx: (i % 3) as f64 * 10.0,
+                sy: y,
+                ..Vertex::default()
+            };
+        }
+        // G_TRI1: BF000000 00 04 02 00 would be (2, 1, 0); here (0, 1, 2).
+        gfx.command(&[], 0xBF, 0xBF00_0000, 0x0000_0204, &[0; 16]);
+        assert!(matches!(gfx.triangles[0], Tri::Drawn { yh: 0, .. }));
+        // G_TRI2: B1 00 02 04 | 00 06 08 0A: (0, 1, 2) and (3, 4, 5), the second word first.
+        gfx.triangles.clear();
+        gfx.command(&[], 0xB1, 0xB100_0204, 0x0006_080A, &[0; 16]);
+        let tops: Vec<i32> = gfx
+            .triangles
+            .iter()
+            .filter_map(|t| match t {
+                Tri::Drawn { yh, .. } => Some(*yh),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tops, vec![120, 0]);
+    }
+
+    #[test]
+    fn the_original_clips_against_the_sides_too() {
+        let mut gfx = original();
+        // One vertex is far to the right of the view, two are inside: the RSP cuts the triangle.
+        for (i, (x, y)) in [(0.0, 0.0), (0.5, 0.5), (5.0, 0.0)].into_iter().enumerate() {
+            gfx.vertices[i] = Vertex {
+                clip: [x, y, 0.0, 1.0],
+                sx: x * 100.0,
+                sy: y * 100.0 + 100.0,
+                ..Vertex::default()
+            };
+        }
+        gfx.command(&[], 0xBF, 0xBF00_0000, 0x0000_0204, &[0; 16]);
+        assert!(gfx.triangles.iter().any(|t| matches!(t, Tri::Clipped)));
+        // F3DEX2 leaves the sides to the guard band of the RDP.
+        let mut ex2 = Gfx::default();
+        ex2.vertices[..3].copy_from_slice(&gfx.vertices[..3]);
+        ex2.command(
+            &[],
+            0x05,
+            0x0500_0000 | (0 << 17) | (1 << 9) | (2 << 1),
+            0,
+            &[0; 16],
+        );
+        assert!(!ex2.triangles.iter().any(|t| matches!(t, Tri::Clipped)));
     }
 
     #[test]

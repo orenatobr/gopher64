@@ -64,11 +64,12 @@ pub fn try_run(device: &mut Device) -> bool {
         return false;
     }
     let name = task.ucode_name(&device.rdram.mem);
-    if OsTask::family(&name) != Family::F3dex2 {
+    let family = OsTask::family(&name);
+    if !matches!(family, Family::F3dex2 | Family::F3dex) {
         DECLINED.fetch_add(1, Ordering::Relaxed);
         return false;
     }
-    let run = gfx::run(&device.rdram.mem, task.data_ptr);
+    let run = gfx::run(&device.rdram.mem, family, task.data_ptr);
     if !run.unsupported.none() || run.stream.is_empty() {
         DECLINED.fetch_add(1, Ordering::Relaxed);
         return false;
