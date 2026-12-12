@@ -175,6 +175,19 @@ fn texel(st: &State, t: &Tile, i: i32, j: i32) -> [i32; 4] {
             [inten, inten, inten, alpha]
         }
         (3, 2) => ia16(half(row + i * 2)),
+        // RGBA only exists in 16 and 32 bits. Games (Conker's Bad Fur Day for its characters) also
+        // point RGBA tiles at 4 and 8 bit data, which the RDP reads as intensity, so those use the
+        // I4 and I8 paths below.
+        (0, 0) => {
+            let b = byte(row + i / 2);
+            let n = if i & 1 == 0 { b >> 4 } else { b & 0xF };
+            let v = i32::from(n) * 17;
+            [v, v, v, v]
+        }
+        (0, 1) => {
+            let v = i32::from(byte(row + i));
+            [v, v, v, v]
+        }
         // I4, I8 (intensity is also alpha)
         (4, 0) => {
             let b = byte(row + i / 2);
@@ -284,6 +297,27 @@ mod tests {
         let tile = Tile::decode(&st, 0);
         let c = sample(&st, &tile, 1 << 16, 0, false);
         assert_eq!(c, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn rgba_tiles_of_4_and_8_bits_are_read_as_intensity() {
+        // RGBA only exists in 16 and 32 bits; Conker's Bad Fur Day points RGBA tiles at 4 and 8
+        // bit data for its characters, and those used to come out as zero (black).
+        let mut st = State::default();
+        // Format RGBA (0), size 8 bits (1), one qword per row.
+        st.tiles[0] = [(1 << 19) | (1 << 9), 0];
+        st.tile_sizes[0] = [0, (3 << 2) << 12];
+        st.tmem[..4].copy_from_slice(&[0, 100, 200, 255]);
+        let tile = Tile::decode(&st, 0);
+        assert_eq!(sample(&st, &tile, 2 << 16, 0, false), [200, 200, 200, 200]);
+        // Size 4 bits (0): two texels per byte, 0xF is full intensity.
+        let mut st = State::default();
+        st.tiles[0] = [1 << 9, 0];
+        st.tile_sizes[0] = [0, (3 << 2) << 12];
+        st.tmem[..2].copy_from_slice(&[0x0F, 0x80]);
+        let tile = Tile::decode(&st, 0);
+        assert_eq!(sample(&st, &tile, 1 << 16, 0, false), [255, 255, 255, 255]);
+        assert_eq!(sample(&st, &tile, 2 << 16, 0, false), [136, 136, 136, 136]);
     }
 
     #[test]
