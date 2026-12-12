@@ -20,6 +20,8 @@ pub enum Flow {
     EndList,
     /// Continue at this (segmented) address without coming back, as a branch does.
     Branch(u32),
+    /// The rest of the list is for this microcode: `G_LOAD_UCODE` swapped it.
+    Switch(Family),
 }
 
 /// Called with `(op, w0, w1, segments)` for every command of a walk.
@@ -71,6 +73,10 @@ pub enum Geo {
     Line3d,
     Noop,
     LoadUcode,
+    /// S2DEX: draw a background image, scaled, in one cycle (`G_BG_1CYC`).
+    BgOneCycle,
+    /// S2DEX: the render mode of the sprite and background commands (`G_OBJ_RENDERMODE`).
+    ObjRenderMode,
 }
 
 /// The geometry meaning of an opcode, if it has one in this family.
@@ -125,7 +131,18 @@ pub fn geo(family: Family, op: u8) -> Option<Geo> {
             0xF1 => RdpHalf2,
             _ => return None,
         }),
-        Family::S2dex | Family::Unknown => None,
+        // The S2DEX 2.x numbering. Only the commands lists are known to use are named.
+        Family::S2dex => Some(match op {
+            0x09 => BgOneCycle,
+            0x0B => ObjRenderMode,
+            0xDD => LoadUcode,
+            0xDE => Dl,
+            0xDF => EndDl,
+            0xE0 | 0xC0 => Noop,
+            0xE1 => RdpHalf1,
+            _ => return None,
+        }),
+        Family::Unknown => None,
     }
 }
 
@@ -133,7 +150,7 @@ pub fn geo(family: Family, op: u8) -> Option<Geo> {
 pub fn is_rdp(family: Family, op: u8) -> bool {
     match family {
         Family::F3dex => op >= 0xC0,
-        Family::F3dex2 => (0xC8..=0xCF).contains(&op) || (op >= 0xE4 && op != 0xF1),
+        Family::F3dex2 | Family::S2dex => (0xC8..=0xCF).contains(&op) || (op >= 0xE4 && op != 0xF1),
         _ => false,
     }
 }
@@ -162,7 +179,13 @@ pub fn walk(rdram: &[u8], family: Family, start: u32, stats: &mut Stats) {
 /// Like [`walk`], and calls `visit(op, w0, w1, segments)` for every command in execution order. The
 /// visitor can end the list or branch (for culling and `G_BRANCH_Z`).
 /// `segments` is the segment table as set so far, for resolving addresses with [`resolve`].
-pub fn walk_with(rdram: &[u8], family: Family, start: u32, stats: &mut Stats, visit: &mut Visitor) {
+pub fn walk_with(
+    rdram: &[u8],
+    mut family: Family,
+    start: u32,
+    stats: &mut Stats,
+    visit: &mut Visitor,
+) {
     let mut segments = [0u32; 16];
     let mut stack: Vec<u32> = Vec::with_capacity(MAX_DEPTH);
     let mut pc = start & 0x00FF_FFF8;
@@ -191,6 +214,10 @@ pub fn walk_with(rdram: &[u8], family: Family, start: u32, stats: &mut Stats, vi
             },
             Flow::Branch(target) => {
                 pc = resolve(&segments, target);
+                continue;
+            }
+            Flow::Switch(next) => {
+                family = next;
                 continue;
             }
         }

@@ -371,7 +371,20 @@ impl Gfx {
                 self.stream.extend(&words);
                 self.rdp_words.push(words);
             }
-            Geo::LoadUcode | Geo::ModifyVtx | Geo::Line3d => self.unsupported.other += 1,
+            // The list continues in the microcode whose data the last `G_RDPHALF_1` pointed at.
+            Geo::LoadUcode => {
+                let name = super::task::ucode_name_at(rdram, self.rdphalf1, (w0 & 0xFFFF) + 1);
+                match super::task::OsTask::family(&name) {
+                    next @ (Family::F3dex2 | Family::S2dex | Family::F3dex) => {
+                        self.family = next;
+                        return dl::Flow::Switch(next);
+                    }
+                    Family::Unknown => self.unsupported.other += 1,
+                }
+            }
+            Geo::BgOneCycle => self.background(rdram, dl::resolve(segments, w1)),
+            Geo::ObjRenderMode => {}
+            Geo::ModifyVtx | Geo::Line3d => self.unsupported.other += 1,
             Geo::RdpHalf1 => self.rdphalf1 = w1,
             Geo::RdpHalf2 => {
                 if let Some(slot) = self.texrect_slot.take() {
@@ -462,6 +475,78 @@ impl Gfx {
             _ => {}
         }
         dl::Flow::Continue
+    }
+
+    /// Sends one RDP command the microcode builds itself (not one it forwards).
+    fn emit_rdp(&mut self, words: Vec<u32>) {
+        self.rdp_ops.push(((words[0] >> 24) & 0x3F) as u8);
+        self.stream.extend(&words);
+        self.rdp_words.push(words);
+    }
+
+    /// S2DEX `G_BG_1CYC`: draws a background image. The only shape known so far is the one
+    /// Majora's Mask uses, a 320 by 240 copy at scale 1.0 (every one of its 869 in a run has it,
+    /// only the source image and the mode change). The RSP sends it in 48 strips of five rows,
+    /// each loaded into TMEM and drawn with a texture rectangle. Any other background stays with
+    /// the emulated RSP.
+    fn background(&mut self, rdram: &[u8], address: u32) {
+        let w = |i: u32| rdram_word(rdram, address.wrapping_add(i * 4));
+        let known = w(0) == 0x0000_0501
+            && w(1) == 0x0000_0500
+            && w(2) == 0x0000_03C1
+            && w(3) == 0x0000_03C0
+            && w(5) == 0xFFF4_0002
+            && w(7) == 0x0400_0400;
+        if !known {
+            self.unsupported.other += 1;
+            return;
+        }
+        let image = w(4) & 0x00FF_FFFF;
+        // Two tiles for the strip, then the sizes: tile 7 loads, tile 0 draws.
+        self.emit_rdp(vec![0xF510_A400, 0x2700_0000]);
+        self.emit_rdp(vec![0xF510_A400, 0x0007_C1F0]);
+        self.emit_rdp(vec![0x3200_0000, 0]);
+        const ROWS: u32 = 5;
+        const ROW_BYTES: u32 = 320 * 2;
+        for strip in 0..48 {
+            let top = strip * ROWS * 4;
+            if strip == 47 {
+                // The last strip first loads the rows around the image's edges into spare
+                // parts of TMEM (the one before the first row, the first row and the last one),
+                // then only four rows of its own.
+                self.emit_rdp(vec![0x2800_0000, 0]);
+                self.emit_rdp(vec![0xF510_A548, 0x2700_0000]);
+                self.emit_rdp(vec![0xFD10_013F, image - ROW_BYTES]);
+                self.emit_rdp(vec![0x2600_0000, 0]);
+                self.emit_rdp(vec![0xF400_0000, 0x0751_0007]);
+                self.emit_rdp(vec![0x2800_0000, 0]);
+                self.emit_rdp(vec![0xF510_A598, 0x2700_0000]);
+                self.emit_rdp(vec![0xFD10_013F, image]);
+                self.emit_rdp(vec![0x2600_0000, 0]);
+                self.emit_rdp(vec![0xF400_0000, 0x0701_0003]);
+                self.emit_rdp(vec![0x2800_0000, 0]);
+                self.emit_rdp(vec![0xF510_A548, 0x2700_0000]);
+                self.emit_rdp(vec![0xFD10_013F, image + 240 * ROW_BYTES - ROW_BYTES]);
+                self.emit_rdp(vec![0x2600_0000, 0]);
+                self.emit_rdp(vec![0xF400_0000, 0x074F_0003]);
+                self.emit_rdp(vec![0x2800_0000, 0]);
+                self.emit_rdp(vec![0xF510_A400, 0x2700_0000]);
+                self.emit_rdp(vec![0xFD10_013F, image + strip * ROWS * ROW_BYTES]);
+                self.emit_rdp(vec![0x2600_0000, 0]);
+                self.emit_rdp(vec![0xF400_0000, 0x0751_000F]);
+            } else {
+                self.emit_rdp(vec![0xFD10_013F, image + strip * ROWS * ROW_BYTES]);
+                self.emit_rdp(vec![0x2600_0000, 0]);
+                self.emit_rdp(vec![0xF400_0000, 0x0751_0017]);
+            }
+            self.emit_rdp(vec![0x2700_0000, 0]);
+            self.emit_rdp(vec![
+                0x2400_0000 | (0x500 << 12) | (top + ROWS * 4),
+                top,
+                0,
+                0x0400_0400,
+            ]);
+        }
     }
 
     fn load_matrix(&mut self, rdram: &[u8], w0: u32, address: u32) {
@@ -1062,6 +1147,90 @@ mod tests {
             &[0; 16],
         );
         assert!(!ex2.triangles.iter().any(|t| matches!(t, Tri::Clipped)));
+    }
+
+    /// An RDRAM image with a microcode data segment at 0x100 carrying this version string.
+    fn ram_with_ucode(name: &str) -> Vec<u8> {
+        let mut ram = vec![0u8; 0x1000];
+        for (i, chunk) in name.as_bytes().chunks(4).enumerate() {
+            let mut b = [0u8; 4];
+            b[..chunk.len()].copy_from_slice(chunk);
+            put(&mut ram, 0x100 + i * 4, u32::from_be_bytes(b));
+        }
+        ram
+    }
+
+    #[test]
+    fn load_ucode_switches_the_family_named_by_the_data_segment() {
+        let ram = ram_with_ucode("RSP Gfx ucode S2DEX       fifo 2.08  Yoshitaka Yasumoto");
+        let mut gfx = Gfx::default();
+        // G_RDPHALF_1 carries the data address (a KSEG0 address works too), G_LOAD_UCODE the rest.
+        gfx.command(&ram, 0xE1, 0xE100_0000, 0x8000_0100, &[0; 16]);
+        let flow = gfx.command(&ram, 0xDD, 0xDD00_07FF, 0x801D_99F0, &[0; 16]);
+        assert_eq!(flow, dl::Flow::Switch(Family::S2dex));
+        // And back to the geometry microcode.
+        let ram = ram_with_ucode("RSP Gfx ucode F3DZEX.NoN  fifo 2.08I Yoshitaka Yasumoto");
+        gfx.command(&ram, 0xE1, 0xE100_0000, 0x0000_0100, &[0; 16]);
+        let flow = gfx.command(&ram, 0xDD, 0xDD00_07FF, 0x801D_99F0, &[0; 16]);
+        assert_eq!(flow, dl::Flow::Switch(Family::F3dex2));
+        // A microcode without a version string is not one the code knows.
+        let ram = vec![0u8; 0x1000];
+        let flow = gfx.command(&ram, 0xDD, 0xDD00_07FF, 0x801D_99F0, &[0; 16]);
+        assert_eq!(flow, dl::Flow::Continue);
+        assert_eq!(gfx.unsupported.other, 1);
+    }
+
+    /// An RDRAM image with a background structure at 0x200 and its words.
+    fn ram_with_background(words: [u32; 8]) -> Vec<u8> {
+        let mut ram = vec![0u8; 0x400];
+        for (i, w) in words.into_iter().enumerate() {
+            put(&mut ram, 0x200 + i * 4, w);
+        }
+        ram
+    }
+
+    const KNOWN_BACKGROUND: [u32; 8] = [
+        0x0000_0501,
+        0x0000_0500,
+        0x0000_03C1,
+        0x0000_03C0,
+        0x807D_A800,
+        0xFFF4_0002,
+        0,
+        0x0400_0400,
+    ];
+
+    #[test]
+    fn the_known_background_is_sent_as_48_strips_with_a_special_last_one() {
+        let ram = ram_with_background(KNOWN_BACKGROUND);
+        let mut gfx = Gfx::new(Family::S2dex);
+        gfx.command(&ram, 0x09, 0x0900_0000, 0x8000_0200, &[0; 16]);
+        assert!(gfx.unsupported.none());
+        // Three setup commands, 47 plain strips of five, and the last strip's 22.
+        assert_eq!(gfx.rdp_words.len(), 3 + 47 * 5 + 22);
+        // The first strip loads from the image and draws the first five rows.
+        assert_eq!(gfx.rdp_words[3], vec![0xFD10_013F, 0x007D_A800]);
+        assert_eq!(gfx.rdp_words[7], vec![0x2450_0014, 0, 0, 0x0400_0400]);
+        // The second one starts 5 rows (3200 bytes) further, and draws the next five.
+        assert_eq!(gfx.rdp_words[8], vec![0xFD10_013F, 0x007D_A800 + 3200]);
+        assert_eq!(gfx.rdp_words[12], vec![0x2450_0028, 0x14, 0, 0x0400_0400]);
+        // The last command is the last strip's rectangle, ending at row 240.
+        let last = gfx.rdp_words.last().unwrap();
+        assert_eq!(last, &vec![0x2450_03C0, 0x3AC, 0, 0x0400_0400]);
+        // The stream carries every word, in order.
+        let total: usize = gfx.rdp_words.iter().map(Vec::len).sum();
+        assert_eq!(gfx.stream.len(), total);
+    }
+
+    #[test]
+    fn a_background_of_another_shape_stays_with_the_emulated_rsp() {
+        let mut other = KNOWN_BACKGROUND;
+        other[7] = 0x0800_0800; // scaled
+        let ram = ram_with_background(other);
+        let mut gfx = Gfx::new(Family::S2dex);
+        gfx.command(&ram, 0x09, 0x0900_0000, 0x8000_0200, &[0; 16]);
+        assert_eq!(gfx.unsupported.other, 1);
+        assert!(gfx.rdp_words.is_empty());
     }
 
     #[test]
