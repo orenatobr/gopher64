@@ -39,6 +39,26 @@ pub struct OsTask {
     pub yield_data_size: u32,
 }
 
+/// The version string of the microcode whose data segment is at `data` (`size` bytes), or an
+/// empty string when it has none.
+pub fn ucode_name_at(rdram: &[u8], data: u32, size: u32) -> String {
+    let mut bytes = Vec::with_capacity(0x1000);
+    let size = size.clamp(0, 0x1000);
+    for i in (0..size).step_by(4) {
+        bytes.extend_from_slice(
+            &rdram_word(rdram, data.wrapping_add(i) & 0x00FF_FFFF).to_be_bytes(),
+        );
+    }
+    let Some(at) = bytes.windows(8).position(|w| w == b"RSP Gfx ") else {
+        return String::new();
+    };
+    bytes[at..]
+        .iter()
+        .take_while(|b| b.is_ascii_graphic() || **b == b' ')
+        .map(|b| *b as char)
+        .collect()
+}
+
 impl OsTask {
     /// Parses the task from the 4 KiB DMEM image.
     pub fn from_dmem(dmem: &[u8]) -> Self {
@@ -70,21 +90,7 @@ impl OsTask {
     /// The version string the microcode carries in its data segment, for example
     /// `RSP Gfx ucode F3DEX       fifo 2.08  Yoshitaka Yasumoto 1999 Nintendo.`
     pub fn ucode_name(&self, rdram: &[u8]) -> String {
-        let mut bytes = Vec::with_capacity(0x1000);
-        let size = self.ucode_data_size.clamp(0, 0x1000);
-        for i in (0..size).step_by(4) {
-            bytes.extend_from_slice(
-                &rdram_word(rdram, self.ucode_data.wrapping_add(i)).to_be_bytes(),
-            );
-        }
-        let Some(at) = bytes.windows(8).position(|w| w == b"RSP Gfx ") else {
-            return String::new();
-        };
-        bytes[at..]
-            .iter()
-            .take_while(|b| b.is_ascii_graphic() || **b == b' ')
-            .map(|b| *b as char)
-            .collect()
+        ucode_name_at(rdram, self.ucode_data, self.ucode_data_size)
     }
 
     /// The opcode numbering this task's microcode uses, from its version string.
