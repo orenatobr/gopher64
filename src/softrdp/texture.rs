@@ -75,8 +75,11 @@ pub fn load_block(st: &mut State, ram: &mut Rdram, w1: u32, w2: u32) {
     let mut acc: u32 = 0;
     for q in 0..qwords {
         let mut data = qword_bytes(ram, src);
-        // Odd lines (counted with DXT) swap their two 32-bit words.
-        if (acc >> 11) & 1 != 0 {
+        // Odd lines (counted with DXT) swap their two 32-bit words. For RGBA32 the swap is done on
+        // the TMEM address instead, because the two texels of a source word are split into the
+        // two halves of TMEM.
+        let odd = (acc >> 11) & 1 != 0;
+        if odd && !split {
             data = [
                 data[4], data[5], data[6], data[7], data[0], data[1], data[2], data[3],
             ];
@@ -85,7 +88,8 @@ pub fn load_block(st: &mut State, ram: &mut Rdram, w1: u32, w2: u32) {
         if split {
             // Two RGBA32 texels per qword: RG goes to the low half, BA to the high half.
             for t in 0..2 {
-                let off = (base / 2 + (q * 2 + t) * 2) & (TMEM_SIZE / 2 - 1);
+                let off =
+                    ((base / 2 + (q * 2 + t) * 2) ^ if odd { 4 } else { 0 }) & (TMEM_SIZE / 2 - 1);
                 let (rg, ba) = (off, TMEM_SIZE / 2 + off);
                 let o = t * 4;
                 st.tmem[rg] = data[o];
@@ -129,11 +133,15 @@ pub fn load_tile(st: &mut State, ram: &mut Rdram, w1: u32, w2: u32) {
         .wrapping_add(sl * bits / 8);
     for row in 0..=(th - tl) {
         let row_src = start.wrapping_add(row * row_bytes);
+        // Odd rows of the texture are stored with their 32-bit halves swapped, and the sampler
+        // flips them back when it fetches.
+        let odd = (tl + row) & 1 != 0;
         if bits == 32 {
             for i in 0..texels {
                 let at = row_src.wrapping_add(i * 4);
-                // The row pitch in each half is `line` qwords, which is `line * 4` texels.
-                let n = row as usize * line * 4 + i as usize;
+                // The row pitch in each half is `line` qwords, which is `line * 4` texels. The
+                // swap of the halves of a word swaps pairs of texels (a word has four in a half).
+                let n = row as usize * line * 4 + (i as usize ^ if odd { 2 } else { 0 });
                 let off = (base / 2 + n * 2) & (TMEM_SIZE / 2 - 1);
                 let ba = TMEM_SIZE / 2 + off;
                 st.tmem[off] = ram.byte(at);
@@ -144,9 +152,10 @@ pub fn load_tile(st: &mut State, ram: &mut Rdram, w1: u32, w2: u32) {
             continue;
         }
         let row_dst = base + row as usize * line_bytes;
+        let swap = if odd { 4 } else { 0 };
         for i in 0..copy_bytes {
             let b = ram.byte(row_src.wrapping_add(i as u32));
-            st.tmem[(row_dst + i) & (TMEM_SIZE - 1)] = b;
+            st.tmem[(row_dst + (i ^ swap)) & (TMEM_SIZE - 1)] = b;
         }
     }
 }
@@ -255,9 +264,60 @@ mod tests {
         let mut ram = Rdram::new(&mut mem);
         rgba32_image(&mut ram);
         rgba32_tile(&mut st);
-        // 32 texels in one block. DXT 0 keeps every line unswapped.
-        load_block(&mut st, &mut ram, 0, 31 << 12);
+        // 32 texels in one block. A line is four qwords, so DXT 0x200 (one line per 0x800) makes
+        // the odd lines swap, as LOAD_TILE does.
+        load_block(&mut st, &mut ram, 0, (31 << 12) | 0x200);
         assert_rgba32_texels(&st);
+    }
+
+    /// A 16-bit IA image 8 texels wide and 4 rows high at 0x100: texel (x, y) has the intensity
+    /// `y * 8 + x` and the alpha `200 + x`.
+    fn ia16_image_and_tile(st: &mut State, ram: &mut Rdram) {
+        for y in 0..4u32 {
+            for x in 0..8u32 {
+                let value = ((y * 8 + x) << 8) | (200 + x);
+                ram.set_half(0x100 + (y * 8 + x) * 2, value as u16);
+            }
+        }
+        st.texture_image = [(2 << 19) | 7, 0x100];
+        // Format IA (3), 16 bits, a line of two qwords.
+        st.tiles[0] = [(3 << 21) | (2 << 19) | (2 << 9), 0];
+        st.tile_sizes[0] = [0, ((7 << 2) << 12) | (3 << 2)];
+    }
+
+    fn assert_ia16_texels(st: &State) {
+        let tile = crate::softrdp::sample::Tile::decode(st, 0);
+        for y in 0..4i64 {
+            for x in 0..8i64 {
+                let got = crate::softrdp::sample::sample(st, &tile, x << 16, y << 16, false);
+                let i = (y * 8 + x) as i32;
+                assert_eq!(got, [i, i, i, 200 + x as i32], "texel ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn odd_rows_read_back_in_order_after_load_block_and_load_tile() {
+        // Odd rows are stored with their halves swapped and the sampler flips them back, so a
+        // texture comes out in order whichever of the two loads put it in TMEM.
+        let mut st = State::default();
+        let mut mem = vec![0u8; 0x1000];
+        let mut ram = Rdram::new(&mut mem);
+        ia16_image_and_tile(&mut st, &mut ram);
+        // A block of 32 texels; a line is two qwords, so DXT 0x400 swaps every other line.
+        load_block(&mut st, &mut ram, 0, (31 << 12) | 0x400);
+        assert_ia16_texels(&st);
+        let mut st = State::default();
+        ia16_image_and_tile(&mut st, &mut ram);
+        load_tile(&mut st, &mut ram, 0, ((7 << 2) << 12) | (3 << 2));
+        assert_ia16_texels(&st);
+        // Without the swap in DXT the odd rows would come out with texel pairs exchanged.
+        let mut st = State::default();
+        ia16_image_and_tile(&mut st, &mut ram);
+        load_block(&mut st, &mut ram, 0, 31 << 12);
+        let tile = crate::softrdp::sample::Tile::decode(&st, 0);
+        let got = crate::softrdp::sample::sample(&st, &tile, 0, 1 << 16, false);
+        assert_ne!(got, [8, 8, 8, 200]);
     }
 
     #[test]
@@ -281,8 +341,11 @@ mod tests {
             ((5 << 2) << 12) | (2 << 2),
         );
         let half = |at: usize| u16::from_be_bytes([st.tmem[at], st.tmem[at + 1]]);
-        assert_eq!(half(0), 0x1000 + 16 + 2);
-        assert_eq!(half(6), 0x1000 + 16 + 5);
+        // Row 1 of the texture is an odd row, so its two 32-bit halves are swapped: texels 4 and 5
+        // are in the first half and texels 2 and 3 in the second.
+        assert_eq!(half(4), 0x1000 + 16 + 2);
+        assert_eq!(half(2), 0x1000 + 16 + 5);
+        // Row 2 is even and stays in order.
         assert_eq!(half(16), 0x1000 + 32 + 2);
         assert_eq!(half(22), 0x1000 + 32 + 5);
         // Nothing outside the rectangle is written: the line after the second row is empty.
