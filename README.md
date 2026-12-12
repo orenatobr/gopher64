@@ -134,7 +134,7 @@ The RSP is the costly part on the Wii U, which has no vector unit. For games who
 | Banjo-Tooie (Europe) | F3DEX2 | All (1587 of 1587) |
 | Pokemon Stadium 2 (Europe) | F3DEX2 | All (2037 of 2037) |
 | Banjo-Kazooie (Europe) | F3DEX 1.21 | All (5400 of 5400) |
-| The Legend of Zelda: Majora's Mask (Europe) | F3DEX2 and S2DEX | 95 percent (1496 of 1576). The tasks that switch to S2DEX for a full-screen background are covered; 80 tasks are not identified yet |
+| The Legend of Zelda: Majora's Mask (Europe) | F3DEX2 and S2DEX | All (1576 of 1576), including the tasks that switch to S2DEX for a full-screen background |
 | Conker's Bad Fur Day (Europe) | Its own, with extra opcodes | None, they all use the emulated RSP |
 | Jet Force Gemini (Europe) | Its own, without the usual version string | None, they all use the emulated RSP |
 
