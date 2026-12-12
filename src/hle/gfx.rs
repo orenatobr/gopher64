@@ -384,6 +384,21 @@ impl Gfx {
             }
             Geo::BgOneCycle => self.background(rdram, dl::resolve(segments, w1)),
             Geo::ObjRenderMode => {}
+            // F3DEX2 `G_MODIFYVTX`: the field is in bits 16 to 23 and the vertex, doubled, below.
+            // 0x10 sets the colour, 0x14 the texture coordinates (s10.5 each) and 0x18 the screen
+            // position (s10.2 each). The original F3DEX numbers this command differently.
+            Geo::ModifyVtx if !original => {
+                let vertex = (w0 & 0xFFFF) as usize / 2;
+                match ((w0 >> 16) & 0xFF, self.vertices.get_mut(vertex)) {
+                    (0x10, Some(v)) => v.color = w1.to_be_bytes(),
+                    (0x14, Some(v)) => v.tc = [(w1 >> 16) as i16, w1 as i16],
+                    (0x18, Some(v)) => {
+                        v.sx = f64::from((w1 >> 16) as i16) / 4.0;
+                        v.sy = f64::from(w1 as i16) / 4.0;
+                    }
+                    _ => self.unsupported.other += 1,
+                }
+            }
             Geo::ModifyVtx | Geo::Line3d => self.unsupported.other += 1,
             Geo::RdpHalf1 => self.rdphalf1 = w1,
             Geo::RdpHalf2 => {
@@ -1231,6 +1246,31 @@ mod tests {
         gfx.command(&ram, 0x09, 0x0900_0000, 0x8000_0200, &[0; 16]);
         assert_eq!(gfx.unsupported.other, 1);
         assert!(gfx.rdp_words.is_empty());
+    }
+
+    #[test]
+    fn modify_vertex_sets_the_texture_coordinates_the_colour_and_the_screen_position() {
+        let mut gfx = Gfx::default();
+        gfx.vertices[2] = Vertex {
+            sx: 1.0,
+            sy: 2.0,
+            color: [1, 2, 3, 4],
+            tc: [5, 6],
+            ..Vertex::default()
+        };
+        // 02140004 01DC0100: field 0x14 (texture) of vertex 2 (stored doubled, so 4).
+        gfx.command(&[], 0x02, 0x0214_0004, 0x01DC_0100, &[0; 16]);
+        assert_eq!(gfx.vertices[2].tc, [0x01DC, 0x0100]);
+        // 0x10 is the colour, bytes in order.
+        gfx.command(&[], 0x02, 0x0210_0004, 0x1122_3344, &[0; 16]);
+        assert_eq!(gfx.vertices[2].color, [0x11, 0x22, 0x33, 0x44]);
+        // 0x18 is the screen position in quarter pixels.
+        gfx.command(&[], 0x02, 0x0218_0004, 0x0140_00F0, &[0; 16]);
+        assert_eq!((gfx.vertices[2].sx, gfx.vertices[2].sy), (80.0, 60.0));
+        assert!(gfx.unsupported.none());
+        // A field that is not known stays with the emulated RSP.
+        gfx.command(&[], 0x02, 0x021C_0004, 0, &[0; 16]);
+        assert_eq!(gfx.unsupported.other, 1);
     }
 
     #[test]
