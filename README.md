@@ -125,6 +125,21 @@ curl -s ftp://<console ip>:21/fs/vol/external01/wiiu/apps/Gopher64/perf.log | ta
 
 Each line is the average over 30 frames: `fps`, `skipped` frames, and the milliseconds per frame spent in the renderer (`rdp_ms`), the emulated CPU and RSP (`other_ms`) and showing the picture (`present_ms`). `hle_run` and `hle_left` count the graphics tasks done by the high level RSP and the ones left to the emulated RSP. Real time is about 50 frames per second (PAL) or 60 (NTSC). To compare, set `"hle_rsp": false` in `sd:/wiiu/apps/Gopher64/config/interface.json` and run the same game again.
 
+## High level graphics RSP
+
+The RSP is the costly part on the Wii U, which has no vector unit. For games whose graphics microcode the port knows (F3DEX2 and the original F3DEX 1.xx), it runs the display list with its own code (`hle-rsp`, on by default) and leaves the emulated RSP idle. Turn it off with `"hle_rsp": false` in `config/interface.json`. A task the code cannot do entirely goes to the emulated RSP, so nothing gets worse.
+
+| Game | Microcode | Tasks done by the high level code (desktop count) |
+| --- | --- | --- |
+| Banjo-Tooie (Europe) | F3DEX2 | All (1587 of 1587) |
+| Pokemon Stadium 2 (Europe) | F3DEX2 | All (2037 of 2037) |
+| Banjo-Kazooie (Europe) | F3DEX 1.21 | All (5400 of 5400) |
+| The Legend of Zelda: Majora's Mask (Europe) | F3DEX2 and S2DEX | 68 percent. The rest switch to S2DEX in the middle of the task, for a small full-screen background list that the code does not build yet |
+| Conker's Bad Fur Day (Europe) | Its own, with extra opcodes | None, they all use the emulated RSP |
+| Jet Force Gemini (Europe) | Its own, without the usual version string | None, they all use the emulated RSP |
+
+Limits: the high level triangles are a close match to the real RSP's and not an exact one (clipped pieces are cut a little differently, so about 40 percent of the triangles the real RSP sends have no identical partner in the prediction). Speed on a console was never measured: on a desktop Banjo-Tooie makes 31 percent more frames in the same time and Banjo-Kazooie 39 percent more, and the Wii U is expected to gain more, which is an inference. Details are in `docs/PERFORMANCE_PLAN.md`.
+
 ## Games seen so far
 
 Looked at on the desktop test harness, not on a console. The software RDP is shared, so a console should draw the same pictures, only slower.
