@@ -321,3 +321,46 @@ fn generate_wuhb_assets() {
     let icon = gui.icon();
     std::fs::write(dir.join("icon.png"), png(128, 128, &icon.pixels)).unwrap();
 }
+
+/// Times how long one frame of each screen takes to draw. Not part of the normal run: use
+/// `cargo test --release --no-default-features --lib gui::tests::menu_render_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "timing, not a check"]
+fn menu_render_cost() {
+    let (mut gui, _dir) = gui_with(24, "cost");
+    let time = |name: &str, gui: &mut Gui| {
+        let runs = 100;
+        let start = std::time::Instant::now();
+        for _ in 0..runs {
+            std::hint::black_box(gui.render());
+        }
+        let per = start.elapsed().as_secs_f64() * 1000.0 / f64::from(runs);
+        let c = gui.render();
+        eprintln!(
+            "[menu-cost] {name}: {per:.3} ms per frame ({}x{})",
+            c.width, c.height
+        );
+    };
+    // The background alone: a full clear and then a gradient row by row.
+    let mut canvas = crate::gui::canvas::Canvas::new(1280, 720);
+    let start = std::time::Instant::now();
+    for _ in 0..100 {
+        canvas.clear(crate::gui::theme::BG_BOTTOM);
+        canvas.gradient_v(
+            0,
+            720,
+            crate::gui::theme::BG_TOP,
+            crate::gui::theme::BG_BOTTOM,
+        );
+        std::hint::black_box(&canvas);
+    }
+    eprintln!(
+        "[menu-cost] background only: {:.3} ms",
+        start.elapsed().as_secs_f64() * 10.0
+    );
+    time("main", &mut gui);
+    press(&mut gui, &[Nav::Accept]);
+    gui.set_roms(fake_roms(24));
+    press(&mut gui, &[Nav::PageDown]);
+    time("browser", &mut gui);
+}
