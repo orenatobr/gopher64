@@ -133,7 +133,12 @@ fn texel(st: &State, t: &Tile, i: i32, j: i32) -> [i32; 4] {
     let i = i.max(0) as usize;
     let j = j.max(0) as usize;
     let row = t.tmem + j * t.line * 8;
-    let byte = |off: usize| st.tmem[(off) & (TMEM_SIZE - 1)];
+    // Odd rows are stored with their two 32-bit halves swapped (LOAD_BLOCK does it with DXT, and
+    // LOAD_TILE does it too), so the fetch flips address bit 2 on them to undo it.
+    let odd = odd_row(t.tl, j);
+    // RGBA32 has its own layout and flips the texel index instead.
+    let flip = if odd && t.size != 3 { 4 } else { 0 };
+    let byte = |off: usize| st.tmem[(off ^ flip) & (TMEM_SIZE - 1)];
     let half = |off: usize| u16::from_be_bytes([byte(off), byte(off + 1)]);
     match (t.fmt, t.size) {
         // RGBA16
@@ -141,7 +146,9 @@ fn texel(st: &State, t: &Tile, i: i32, j: i32) -> [i32; 4] {
         // RGBA32: red and green in the lower half of TMEM, blue and alpha in the upper half.
         (0, 3) => {
             // Each row takes `line` qwords in each half, so `line * 4` texels of two bytes.
-            let g = j * t.line * 4 + i;
+            // Each half of TMEM holds four 16-bit texels per 64-bit word, so swapping the halves
+            // of a word swaps pairs of texels.
+            let g = j * t.line * 4 + (i ^ if odd { 2 } else { 0 });
             let rg_at = ((t.tmem / 2) + g * 2) & (TMEM_SIZE / 2 - 1);
             let ba_at = TMEM_SIZE / 2 + rg_at;
             let rg = half(rg_at);
@@ -203,6 +210,13 @@ fn texel(st: &State, t: &Tile, i: i32, j: i32) -> [i32; 4] {
     }
 }
 
+/// True when row `j` of a tile whose first row is `tl` is an odd row of the texture, the ones
+/// stored with their 32-bit halves swapped.
+#[inline]
+pub fn odd_row(tl: i32, j: usize) -> bool {
+    (j as i32 + tl) & 1 != 0
+}
+
 /// The raw 16-bit TMEM texel at (`s`, `t`) in texel units, for copy mode (no conversion).
 pub fn copy_texel(st: &State, tile: &Tile, s: i32, t: i32) -> u16 {
     let i = wrap(
@@ -221,7 +235,7 @@ pub fn copy_texel(st: &State, tile: &Tile, s: i32, t: i32) -> u16 {
         tile.mask_t,
     )
     .max(0) as usize;
-    let at = tile.tmem + j * tile.line * 8 + i * 2;
+    let at = (tile.tmem + j * tile.line * 8 + i * 2) ^ if odd_row(tile.tl, j) { 4 } else { 0 };
     u16::from_be_bytes([
         st.tmem[at & (TMEM_SIZE - 1)],
         st.tmem[(at + 1) & (TMEM_SIZE - 1)],

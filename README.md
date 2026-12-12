@@ -147,10 +147,10 @@ Looked at on the desktop test harness, not on a console. The software RDP is sha
 | Game | What was seen |
 | --- | --- |
 | Banjo-Kazooie (Europe) | Title screen, intro and gameplay look right |
-| Banjo-Tooie (Europe, USA) | Title screen and gameplay look right, with a few thin lines on some surfaces |
+| Banjo-Tooie (Europe, USA) | Title screen and gameplay look right. The thin lines on some surfaces seen before may have been the texture fault fixed in 1.6.2 (odd texture rows), not checked again |
 | Jet Force Gemini (Europe) | Title screen and intro look right. The left and right edges are dark with vertical streaks, which looks like an effect of the game itself and has not been confirmed either way |
 | Majora's Mask (Europe) | Opening scene looks right |
-| Conker's Bad Fur Day (Europe) | The file menu room is drawn and its characters now show their textures (they were black silhouettes: the game points RGBA tiles at 4 and 8 bit data, which the RDP reads as intensity and the renderer returned as zero). The walls and floor still show wavy horizontal streaks that look like a texture or filtering fault; cause not found |
+| Conker's Bad Fur Day (Europe) | The file menu room and its characters look right, with textures on the walls, floor and characters (they were black silhouettes and the walls had wavy streaks, both fixed in the renderer). It still uses the emulated RSP, so it is slow |
 | Pokemon Stadium 2 (Europe) | Title screen and stadium look right, with short bursts of noise on some transitions |
 
 All of them show a few frames of noise right after boot, before the game draws anything.
