@@ -64,8 +64,21 @@ jobs:
       - name: Install libicu70 # Needed for LLVM?
         if: matrix.llvm == 'ARM64'
         run: |
-          wget https://ports.ubuntu.com/ubuntu-ports/pool/main/i/icu/libicu70_70.1-2ubuntu1_arm64.deb
-          sudo dpkg -i libicu70_70.1-2ubuntu1_arm64.deb
+          # The pool drops a version when a security update replaces it, so try the newest first
+          # (read from the index when it can be fetched) and then the versions it is known to hold.
+          base=https://ports.ubuntu.com/ubuntu-ports/pool/main/i/icu
+          wget -nv -O index.html "$base/" || echo "could not read the index of $base"
+          listed=$(grep -o 'libicu70_[^"<>]*_arm64\.deb' index.html 2>/dev/null \
+            | sed -E 's/^libicu70_(.*)_arm64\.deb$/\1/' | sort -urV || true)
+          for ver in $listed 70.1-2ubuntu1.2 70.1-2ubuntu1.1 70.1-2; do
+            deb="libicu70_${ver}_arm64.deb"
+            if wget -nv "$base/$deb"; then
+              sudo dpkg -i "$deb"
+              exit 0
+            fi
+          done
+          echo "no libicu70 package could be downloaded"
+          exit 1
       - name: Install LLVM and Clang
         uses: KyleMayes/install-llvm-action@v2
         with:
