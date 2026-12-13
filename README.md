@@ -148,7 +148,7 @@ Looked at on the desktop test harness, not on a console. The software RDP is sha
 | --- | --- |
 | Banjo-Kazooie (Europe) | Title screen, intro and gameplay look right |
 | Banjo-Tooie (Europe, USA) | Title screen and gameplay look right. Before 1.6.2 its rock and foliage textures were streaked (odd texture rows, since fixed); the frames before and after were compared |
-| Jet Force Gemini (Europe) | Title screen and intro look right. The left and right edges are dark with vertical streaks, which looks like an effect of the game itself and has not been confirmed either way |
+| Jet Force Gemini (Europe) | Title screen and intro look right, with clean textures on the corridor and the character. The dark edges of the intro are the game's own circular vignette. The vertical streaks at the left and right edges seen before 1.6.2 are gone (they were the odd texture rows fault). It uses the emulated RSP, so it is slow |
 | Majora's Mask (Europe) | Opening scene looks right |
 | Conker's Bad Fur Day (Europe) | The file menu room and its characters look right, with textures on the walls, floor and characters (they were black silhouettes and the walls had wavy streaks, both fixed in the renderer). It still uses the emulated RSP, so it is slow |
 | Pokemon Stadium 2 (Europe) | Title screen and stadium look right. Before 1.6.2 the Pokemon of the title screen were pixelated and scrambled (odd texture rows, since fixed). Short bursts of noise on some transitions remain |
