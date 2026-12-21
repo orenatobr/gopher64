@@ -6,13 +6,14 @@ on:
 jobs:
   audit:
     permissions:
-      issues: write
-      checks: write
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      # Plain cargo audit instead of rustsec/audit-check: on schedule runs that
+      # action opens one issue per advisory, and Issues is disabled on this fork.
+      # Fails on vulnerabilities only; unmaintained and yanked crates just warn.
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
