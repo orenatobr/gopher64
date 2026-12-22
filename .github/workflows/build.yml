@@ -194,7 +194,9 @@ jobs:
           overwrite: true
 
   build-macos:
-    runs-on: macos-15
+    # The fork never gets a hosted macOS arm64 runner (jobs are cancelled after ~15 min
+    # queued), but macos-15-intel is assigned. There the arm64 target is cross compiled.
+    runs-on: ${{ github.repository_owner == 'gopher64' && 'macos-15' || 'macos-15-intel' }}
     strategy:
       fail-fast: false
       matrix:
@@ -215,7 +217,17 @@ jobs:
         run:
           echo "LLVM_VERSION=$(rustc --version --verbose | grep "LLVM version" | cut
           -d':' -f2 | xargs)" >> $GITHUB_ENV
+      - name: Use Xcode libclang and MoltenVK path (fork, Intel host)
+        if: ${{ github.repository_owner != 'gopher64' }}
+        run: |
+          # No LLVM X64 tarball exists for this rustc, so bindgen uses Apple's libclang.
+          echo "LIBCLANG_PATH=$(dirname "$(xcrun --find clang)")/../lib" >> $GITHUB_ENV
+          # Cargo.toml bundles MoltenVK from the Apple silicon Homebrew prefix.
+          sudo mkdir -p /opt/homebrew/opt
+          brew install molten-vk
+          sudo ln -sfn "$(brew --prefix)/opt/molten-vk" /opt/homebrew/opt/molten-vk
       - name: Install LLVM and Clang
+        if: ${{ github.repository_owner == 'gopher64' }}
         uses: KyleMayes/install-llvm-action@v2
         with:
           version: ${{ env.LLVM_VERSION }}
