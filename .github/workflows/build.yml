@@ -195,6 +195,10 @@ jobs:
 
   build-macos:
     runs-on: macos-15
+    # Hosted macOS arm64 runners are scarce and often never get assigned to this
+    # fork (the job is cancelled after ~15 min queued). Only a release must have
+    # the macOS artifact, so everywhere else this job cannot fail the workflow.
+    continue-on-error: ${{ github.ref_type != 'tag' }}
     strategy:
       fail-fast: false
       matrix:
