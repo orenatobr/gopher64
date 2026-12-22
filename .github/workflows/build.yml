@@ -217,17 +217,25 @@ jobs:
         run:
           echo "LLVM_VERSION=$(rustc --version --verbose | grep "LLVM version" | cut
           -d':' -f2 | xargs)" >> $GITHUB_ENV
+      - name: Cache cargo-bundle (fork, Intel host)
+        if: ${{ github.repository_owner != 'gopher64' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-bundle
+          key: cargo-bundle-${{ runner.os }}-${{ runner.arch }}
       - name: Use Xcode libclang and MoltenVK path (fork, Intel host)
         if: ${{ github.repository_owner != 'gopher64' }}
         run: |
           # No LLVM X64 tarball exists for this rustc, so bindgen uses Apple's libclang.
           echo "LIBCLANG_PATH=$(dirname "$(xcrun --find clang)")/../lib" >> $GITHUB_ENV
+          # cc-rs asks for llvm-ar, which only the skipped LLVM install provides.
+          echo "AR_aarch64_apple_darwin=ar" >> $GITHUB_ENV
           # Cargo.toml bundles MoltenVK from the Apple silicon Homebrew prefix.
           sudo mkdir -p /opt/homebrew/opt
           brew install molten-vk
           sudo ln -sfn "$(brew --prefix)/opt/molten-vk" /opt/homebrew/opt/molten-vk
           # The cargo-bundle formula has no Intel bottle and would build rust from source.
-          cargo install cargo-bundle --locked
+          command -v cargo-bundle >/dev/null || cargo install cargo-bundle --locked
       - name: Install LLVM and Clang
         if: ${{ github.repository_owner == 'gopher64' }}
         uses: KyleMayes/install-llvm-action@v2
