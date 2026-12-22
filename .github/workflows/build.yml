@@ -195,6 +195,10 @@ jobs:
 
   build-macos:
     runs-on: macos-15
+    # Hosted macOS arm64 runners are never assigned to the orenatobr fork: the job
+    # sits queued for ~15 min and is cancelled, which turns the whole workflow red
+    # (continue-on-error does not cover a cancelled job). Build macOS upstream only.
+    if: github.repository_owner == 'gopher64'
     strategy:
       fail-fast: false
       matrix:
