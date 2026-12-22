@@ -226,6 +226,8 @@ jobs:
           sudo mkdir -p /opt/homebrew/opt
           brew install molten-vk
           sudo ln -sfn "$(brew --prefix)/opt/molten-vk" /opt/homebrew/opt/molten-vk
+          # The cargo-bundle formula has no Intel bottle and would build rust from source.
+          cargo install cargo-bundle --locked
       - name: Install LLVM and Clang
         if: ${{ github.repository_owner == 'gopher64' }}
         uses: KyleMayes/install-llvm-action@v2
@@ -237,11 +239,16 @@ jobs:
             matrix.llvm }}.tar.xz
       - name: Build
         run: |
-          brew install cargo-bundle
+          if command -v cargo-bundle >/dev/null; then
+            CARGO_BUNDLE="$(command -v cargo-bundle)"
+          else
+            brew install cargo-bundle
+            CARGO_BUNDLE="$(brew --prefix cargo-bundle)/bin/cargo-bundle"
+          fi
           brew install molten-vk
           cargo build --profile ${{ env.BUILD_PROFILE }} --no-default-features -v --target=${{ matrix.target }}
           mv target/${{ matrix.target }}/${{ env.BUILD_DIR }}/gopher64 target/${{ matrix.target }}/${{ env.BUILD_DIR }}/gopher64-cli
-          "$(brew --prefix cargo-bundle)/bin/cargo-bundle" --profile ${{ env.BUILD_PROFILE }} --target=${{ matrix.target }} --format osx
+          "$CARGO_BUNDLE" --profile ${{ env.BUILD_PROFILE }} --target=${{ matrix.target }} --format osx
           cp target/${{ matrix.target }}/${{ env.BUILD_DIR }}/gopher64-cli target/${{ matrix.target }}/${{ env.BUILD_DIR }}/bundle/osx/Gopher64.app/Contents/MacOS/gopher64-cli
         env:
           MACOSX_DEPLOYMENT_TARGET: "15.0"
