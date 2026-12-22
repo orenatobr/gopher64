@@ -194,11 +194,9 @@ jobs:
           overwrite: true
 
   build-macos:
-    runs-on: macos-15
-    # Hosted macOS arm64 runners are never assigned to the orenatobr fork: the job
-    # sits queued for ~15 min and is cancelled, which turns the whole workflow red
-    # (continue-on-error does not cover a cancelled job). Build macOS upstream only.
-    if: github.repository_owner == 'gopher64'
+    # The fork never gets a hosted macOS arm64 runner (jobs are cancelled after ~15 min
+    # queued), but macos-15-intel is assigned. There the arm64 target is cross compiled.
+    runs-on: ${{ github.repository_owner == 'gopher64' && 'macos-15' || 'macos-15-intel' }}
     strategy:
       fail-fast: false
       matrix:
@@ -219,7 +217,27 @@ jobs:
         run:
           echo "LLVM_VERSION=$(rustc --version --verbose | grep "LLVM version" | cut
           -d':' -f2 | xargs)" >> $GITHUB_ENV
+      - name: Cache cargo-bundle (fork, Intel host)
+        if: ${{ github.repository_owner != 'gopher64' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-bundle
+          key: cargo-bundle-${{ runner.os }}-${{ runner.arch }}
+      - name: Use Xcode libclang and MoltenVK path (fork, Intel host)
+        if: ${{ github.repository_owner != 'gopher64' }}
+        run: |
+          # No LLVM X64 tarball exists for this rustc, so bindgen uses Apple's libclang.
+          echo "LIBCLANG_PATH=$(dirname "$(xcrun --find clang)")/../lib" >> $GITHUB_ENV
+          # cc-rs asks for llvm-ar, which only the skipped LLVM install provides.
+          echo "AR_aarch64_apple_darwin=ar" >> $GITHUB_ENV
+          # Cargo.toml bundles MoltenVK from the Apple silicon Homebrew prefix.
+          sudo mkdir -p /opt/homebrew/opt
+          brew install molten-vk
+          sudo ln -sfn "$(brew --prefix)/opt/molten-vk" /opt/homebrew/opt/molten-vk
+          # The cargo-bundle formula has no Intel bottle and would build rust from source.
+          command -v cargo-bundle >/dev/null || cargo install cargo-bundle --locked
       - name: Install LLVM and Clang
+        if: ${{ github.repository_owner == 'gopher64' }}
         uses: KyleMayes/install-llvm-action@v2
         with:
           version: ${{ env.LLVM_VERSION }}
@@ -229,11 +247,16 @@ jobs:
             matrix.llvm }}.tar.xz
       - name: Build
         run: |
-          brew install cargo-bundle
+          if command -v cargo-bundle >/dev/null; then
+            CARGO_BUNDLE="$(command -v cargo-bundle)"
+          else
+            brew install cargo-bundle
+            CARGO_BUNDLE="$(brew --prefix cargo-bundle)/bin/cargo-bundle"
+          fi
           brew install molten-vk
           cargo build --profile ${{ env.BUILD_PROFILE }} --no-default-features -v --target=${{ matrix.target }}
           mv target/${{ matrix.target }}/${{ env.BUILD_DIR }}/gopher64 target/${{ matrix.target }}/${{ env.BUILD_DIR }}/gopher64-cli
-          "$(brew --prefix cargo-bundle)/bin/cargo-bundle" --profile ${{ env.BUILD_PROFILE }} --target=${{ matrix.target }} --format osx
+          "$CARGO_BUNDLE" --profile ${{ env.BUILD_PROFILE }} --target=${{ matrix.target }} --format osx
           cp target/${{ matrix.target }}/${{ env.BUILD_DIR }}/gopher64-cli target/${{ matrix.target }}/${{ env.BUILD_DIR }}/bundle/osx/Gopher64.app/Contents/MacOS/gopher64-cli
         env:
           MACOSX_DEPLOYMENT_TARGET: "15.0"
